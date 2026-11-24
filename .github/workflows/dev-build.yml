@@ -194,7 +194,7 @@ jobs:
           # genuinely needs a string substitution, so keep sed for it.
           if [ "$BUILD_TYPE" = "appstore" ]; then
             sed -i.bak \
-                -e "s|Ltd.MWBMpartners.MeedyaConverter|Ltd.MWBMpartners.MeedyaConverter.Lite|" \
+                -e "s|com.MeedyaSuite.MeedyaConverter|com.MeedyaSuite.MeedyaConverter.Lite|" \
                 "${APP}/Contents/Info.plist"
             rm -f "${APP}/Contents/Info.plist.bak"
           fi

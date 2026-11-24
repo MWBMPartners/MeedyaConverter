@@ -97,6 +97,63 @@ then the changes land as NEW commits on top, before commit 6.
   reviewed). The fixes then need a Fable re-review (the loop runs until a round is
   clean).
 
+### 🆔 BUNDLE IDs CHANGED — owner request, 24 Nov
+
+| Build | Old | New |
+| --- | --- | --- |
+| Direct (also the Windows/Linux shared ID) | `Ltd.MWBMpartners.MeedyaConverter` | **`com.MeedyaSuite.MeedyaConverter`** |
+| App Store + TestFlight | `Ltd.MWBMpartners.MeedyaConverter.Lite` | **`com.MeedyaSuite.MeedyaConverter.Lite`** |
+| App Group (not yet in any entitlements file) | `group.Ltd.MWBMpartners.MeedyaConverter` | `group.com.MeedyaSuite.MeedyaConverter` |
+| MeedyaDB | — | `com.MeedyaSuite.MeedyaDB` — **NOT DONE**, see below |
+
+**Changed (the IDs themselves, and names derived from them):** `AppInfo.swift`,
+`Info.plist` (CFBundleIdentifier + the URL-type name), `Makefile`, the two CI workflows
+that rewrite the ID for App Store builds (`dev-build.yml`, `testflight.yml`), the widget's
+app-group string, and the docs that quote them (DEV_NOTES, CLI-Reference, the API spec,
+the three `docs/distribution/` pages, `project_brief.md`). The CLI's `settings` command
+needs no code change: it already reads `AppInfo.Application.directBundleId`, so it follows
+the new ID. `AppUpdateChecker` only tests for the `.Lite` suffix, which still works.
+
+**Deliberately NOT changed — these are stored on people's machines or registered
+elsewhere, and renaming them silently loses data.** They merely *start with* the old
+name; nothing requires them to match the bundle ID:
+- **Keychain service names** holding saved secrets: `Ltd.MWBMpartners.MeedyaConverter.APIKeys`,
+  `.smtp`, `.license`, and `com.mwbm.MeedyaConverter.sftp`. Renaming one would make every
+  saved API key / SMTP password / licence key / SFTP password look like it was never saved.
+- **Preference keys** (`…cachedEntitlementLevel`, `…entitlementCacheExpiry`,
+  `com.mwbm.meedyaconverter.selectedLanguage`) and the settings-export allow-list and tests
+  that pin them.
+- StoreKit product IDs (`…plus`, `…pro.monthly/annual`) — registered in App Store Connect.
+- `iCloud.com.mwbm.MeedyaConverter`, the `com.mwbm.meedyaconverter://` OAuth scheme, Handoff,
+  Finder quick-action, notification and dispatch-queue names — internal strings; some may be
+  baked into things installed on disk.
+- History files (HANDOFF, PROJECT.md, SECURITY.md, prompt_history, plans) keep the old name
+  because they describe what was true at the time.
+
+**⚠️ What the owner needs to know (this is bigger than a rename):**
+1. **A new bundle ID is a new app to macOS.** An existing install loses its saved
+   preferences (they live in a file named after the ID), and permissions it was granted
+   (e.g. Full Disk Access) must be granted again. Keychain items still exist but may prompt once.
+2. **Existing Direct installs cannot auto-update across the change** — Sparkle updates only
+   within the same bundle ID. They need one manual download.
+3. **App Store side needs the owner (Apple portal), none of which I can do:** register the new
+   App ID `com.MeedyaSuite.MeedyaConverter.Lite`, create (or re-point) the App Store Connect app
+   record, regenerate the provisioning profile and update the `APP_STORE_PROVISIONING_PROFILE`
+   secret (`docs/distribution/apple-secrets-setup.md` §220-234). Until then the TestFlight
+   workflow will fail at signing. A Developer ID build for the Direct ID needs no new App ID.
+4. **Not run:** nothing here was built or tested locally (no Swift toolchain in cloud
+   sessions); CI is the gate.
+
+**Open question for the owner — migrate the stored names too?** Recommended only if there are
+real users with saved credentials: add a one-time copy from the old Keychain/preference names
+to new ones, *then* rename. If it is just the owner's own Mac, renaming outright is simpler.
+
+**MeedyaDB (`com.MeedyaSuite.MeedyaDB`) — not done.** It is a separate repository
+(`MWBMPartners/meedyadb`, a PHP web service) that is not checked out in this session, and
+W11 says sibling repos are read-only from a MeedyaConverter session. It is also unclear where
+a "bundle ID" would live in a web service (a future app? an OAuth client? a config key?).
+Needs: that repo attached for editing, and the file or setting the owner means.
+
 ### ⏫ JUMPED THE QUEUE — owner request, 5 Oct (run these BEFORE the table below)
 
 The owner asked for three new tasks to run as soon as possible, ahead of where the

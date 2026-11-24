@@ -30,8 +30,8 @@ This document covers packaging, release, signing, and CI/CD configuration for Me
 
 | Configuration | Flag | Bundle ID | Features |
 |--------------|------|-----------|----------|
-| **Direct Distribution** | (default) | `Ltd.MWBMpartners.MeedyaConverter` | Hardened runtime, system FFmpeg via Process, Sparkle updates, full disk access |
-| **App Store** | `-Xswiftc -DAPP_STORE` | `Ltd.MWBMpartners.MeedyaConverter.Lite` | App Sandbox, FFmpegKit (embedded), no Sparkle, no subprocess calls |
+| **Direct Distribution** | (default) | `com.MeedyaSuite.MeedyaConverter` | Hardened runtime, system FFmpeg via Process, Sparkle updates, full disk access |
+| **App Store** | `-Xswiftc -DAPP_STORE` | `com.MeedyaSuite.MeedyaConverter.Lite` | App Sandbox, FFmpegKit (embedded), no Sparkle, no subprocess calls |
 
 ```bash
 # Direct distribution build (single-arch, matches your local Mac)
@@ -61,13 +61,13 @@ development.
 
 | Platform | Bundle ID | Notes |
 |----------|-----------|-------|
-| Apple App Store | `Ltd.MWBMpartners.MeedyaConverter.Lite` | Sandboxed, reduced features |
-| Apple Direct | `Ltd.MWBMpartners.MeedyaConverter` | Full features, hardened runtime |
-| Windows | `Ltd.MWBMpartners.MeedyaConverter` | Shares direct distribution ID |
-| Linux | `Ltd.MWBMpartners.MeedyaConverter` | Shares direct distribution ID |
+| Apple App Store | `com.MeedyaSuite.MeedyaConverter.Lite` | Sandboxed, reduced features |
+| Apple Direct | `com.MeedyaSuite.MeedyaConverter` | Full features, hardened runtime |
+| Windows | `com.MeedyaSuite.MeedyaConverter` | Shares direct distribution ID |
+| Linux | `com.MeedyaSuite.MeedyaConverter` | Shares direct distribution ID |
 
 **App Group** (shared data between App Store and Direct builds):
-`group.Ltd.MWBMpartners.MeedyaConverter`
+`group.com.MeedyaSuite.MeedyaConverter`
 
 ---
 
@@ -292,14 +292,14 @@ xcrun altool --upload-app \
 Before the first TestFlight submission:
 
 1. Create the app record in App Store Connect:
-   - Bundle ID: `Ltd.MWBMpartners.MeedyaConverter.Lite`
+   - Bundle ID: `com.MeedyaSuite.MeedyaConverter.Lite`
    - Platform: macOS
    - Name: MeedyaConverter
    - SKU: `meedyaconverter-lite`
    
 2. Register the bundle ID in the Apple Developer Portal:
    - Go to developer.apple.com > Certificates, IDs & Profiles > Identifiers
-   - Click + and register `Ltd.MWBMpartners.MeedyaConverter.Lite`
+   - Click + and register `com.MeedyaSuite.MeedyaConverter.Lite`
 
 ---
 

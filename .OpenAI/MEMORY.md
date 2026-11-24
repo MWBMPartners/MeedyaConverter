@@ -114,6 +114,15 @@
   `@AppStorage` + `.onChange`, as `DiscIdentifyView` already did. #507 filed for a
   MINOR: `.incomplete` MeedyaDB readiness is collapsed into a Bool, so a
   half-configured setup reports "wasn't requested" when it was.
+- **BUNDLE IDs CHANGED, 24 Nov (owner):** Direct = `com.MeedyaSuite.MeedyaConverter`,
+  App Store/TestFlight = `com.MeedyaSuite.MeedyaConverter.Lite` (were `Ltd.MWBMpartners.…`);
+  app group likewise. Only the IDs themselves and names derived from them were changed.
+  **The Keychain service names and preference keys that merely start with the old name were
+  deliberately left alone: renaming them would make every saved API key, SMTP/licence/SFTP
+  password look unsaved.** New ID = new app to macOS (prefs reset, permissions re-asked,
+  Sparkle cannot update across it); the App Store side needs the owner in the Apple portal
+  (new App ID, app record, provisioning profile + secret). MeedyaDB's ID is NOT done (other
+  repo, W11). Full list in `.claude/HANDOFF.md` → "BUNDLE IDs CHANGED".
 - **QUEUE JUMP, 5 Oct (owner):** three tasks run before everything else — Q1 review the
   instructions against three Anthropic posts (report only), Q2 a "does it look AI-made?"
   polish audit adapted to the native app (this repo has no website), Q3 a line-by-line

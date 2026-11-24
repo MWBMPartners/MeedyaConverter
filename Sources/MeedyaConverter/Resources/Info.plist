@@ -21,8 +21,8 @@
          the build with ITMS-90236 (#390). -->
     <string>MeedyaConverter</string>
     <key>CFBundleIdentifier</key>
-    <!-- Direct distribution bundle ID. CI substitutes Ltd.MWBMpartners.MeedyaConverter.Lite for App Store builds. -->
-    <string>Ltd.MWBMpartners.MeedyaConverter</string>
+    <!-- Direct distribution bundle ID. CI substitutes com.MeedyaSuite.MeedyaConverter.Lite for App Store builds. -->
+    <string>com.MeedyaSuite.MeedyaConverter</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
@@ -53,7 +53,7 @@
     <array>
         <dict>
             <key>CFBundleURLName</key>
-            <string>Ltd.MWBMpartners.MeedyaConverter.profile</string>
+            <string>com.MeedyaSuite.MeedyaConverter.profile</string>
             <key>CFBundleURLSchemes</key>
             <array>
                 <string>meedyaconverter</string>

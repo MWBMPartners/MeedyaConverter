@@ -534,7 +534,7 @@ Help topic for the full list of what never travels and why.
 
 **The settings domain.** Both subcommands always read and write the
 **Direct build's own settings** (`AppInfo.Application.directBundleId`,
-`Ltd.MWBMpartners.MeedyaConverter`) — never `.standard`, which inside a
+`com.MeedyaSuite.MeedyaConverter`) — never `.standard`, which inside a
 command-line tool means that tool's own, empty settings, not the app's. The
 Mac App Store build's settings live inside its own sandbox, invisible to
 this command-line tool entirely; export or import from **Settings › Import

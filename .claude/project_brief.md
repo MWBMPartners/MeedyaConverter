@@ -133,9 +133,9 @@ All view-layer wirings (#433/#434/#435) are engine-tested and end-to-end-proven 
 
 | Platform             | Bundle ID                                  |
 | -------------------- | ------------------------------------------ |
-| App Store            | Ltd.MWBMpartners.MeedyaConverter.Lite      |
-| Direct/Windows/Linux | Ltd.MWBMpartners.MeedyaConverter           |
-| App Group            | group.Ltd.MWBMpartners.MeedyaConverter     |
+| App Store            | com.MeedyaSuite.MeedyaConverter.Lite      |
+| Direct/Windows/Linux | com.MeedyaSuite.MeedyaConverter           |
+| App Group            | group.com.MeedyaSuite.MeedyaConverter     |
 
 ### Remaining Open Issues (98 open, as of 2026-08-04)
 

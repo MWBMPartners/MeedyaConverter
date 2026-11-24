@@ -217,7 +217,7 @@ Generation is user-side. Step-by-step:
 1. Sign in at <https://developer.apple.com/account/>.
 2. **Certificates, Identifiers & Profiles** → **Identifiers** → confirm
    there is a Mac App ID record for
-   `Ltd.MWBMpartners.MeedyaConverter.Lite`. If not, create it with
+   `com.MeedyaSuite.MeedyaConverter.Lite`. If not, create it with
    **+** → **App IDs** → **App** → enter the Lite bundle identifier,
    then save.
 3. **Certificates, Identifiers & Profiles** → **Certificates** → if
@@ -231,7 +231,7 @@ Generation is user-side. Step-by-step:
    and App Store distribution, as opposed to Direct Mac App
    distribution which is for outside-store proprietary distribution).
    Click **Continue**.
-5. Pick the `Ltd.MWBMpartners.MeedyaConverter.Lite` App ID.
+5. Pick the `com.MeedyaSuite.MeedyaConverter.Lite` App ID.
    **Continue**.
 6. Pick the **Mac Distribution** certificate from step 3.
    **Continue**.

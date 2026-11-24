@@ -6,7 +6,7 @@
 # Configuration
 APP_NAME := MeedyaConverter
 CLI_NAME := meedya-convert
-BUNDLE_ID := Ltd.MWBMpartners.MeedyaConverter
+BUNDLE_ID := com.MeedyaSuite.MeedyaConverter
 VERSION := $(shell cat VERSION 2>/dev/null || echo "0.1.0")
 BUILD_NUMBER := $(shell git rev-list --count HEAD 2>/dev/null || echo "1")
 CONFIGURATION := release

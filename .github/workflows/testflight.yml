@@ -213,7 +213,7 @@ jobs:
           # identity fields via PlistBuddy (no fragile string-matching
           # sed).
           cp Sources/MeedyaConverter/Resources/Info.plist "${PLIST}"
-          /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier Ltd.MWBMpartners.MeedyaConverter.Lite" "${PLIST}"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.MeedyaSuite.MeedyaConverter.Lite" "${PLIST}"
           /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION}" "${PLIST}"
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${BUILD}"               "${PLIST}"
 

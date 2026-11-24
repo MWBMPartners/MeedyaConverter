@@ -26,12 +26,12 @@
 // So this command must name the app's settings domain explicitly, exactly
 // as `SettingsDomain`'s own file overview says to. The app's bundle
 // identifier for the Direct build is `AppInfo.Application.directBundleId`
-// ("Ltd.MWBMpartners.MeedyaConverter"), found in
+// ("com.MeedyaSuite.MeedyaConverter"), found in
 // `Sources/ConverterEngine/AppInfo.swift` — the plan (§6) names this exact
 // constant, and it is also what `Sources/MeedyaConverter/Resources
 // /Info.plist` ships as `CFBundleIdentifier` for that build, so it is the
 // same settings file the Direct app itself reads and writes
-// (`~/Library/Preferences/Ltd.MWBMpartners.MeedyaConverter.plist`).
+// (`~/Library/Preferences/com.MeedyaSuite.MeedyaConverter.plist`).
 //
 // THE APP STORE LIMIT. The App Store build's bundle id
 // (`AppInfo.Application.appStoreBundleId`, "…MeedyaConverter.Lite") runs

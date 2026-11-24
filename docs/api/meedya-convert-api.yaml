@@ -1482,7 +1482,7 @@ paths:
         `--format json`; see the `SettingsCLIReport` schema below).
 
         THE SETTINGS DOMAIN: this reads the Direct build's own settings
-        (`UserDefaults(suiteName: "Ltd.MWBMpartners.MeedyaConverter")`),
+        (`UserDefaults(suiteName: "com.MeedyaSuite.MeedyaConverter")`),
         never `.standard` — inside a command-line tool `.standard` is that
         tool's OWN, empty, settings, not the app's (`SettingsDomain.swift`'s
         file overview). The Mac App Store build's settings live inside its
