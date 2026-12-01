@@ -888,3 +888,14 @@ The macOS App Store has specific guidelines that may affect certain features:
 ---
 
 Last updated: 2026-04-03
+
+## Hidden lead-in frames: full support required
+
+Added 1 December 2026. Tracked in [#560](https://github.com/MWBMPartners/MeedyaConverter/issues/560), under the preservation plan [#551](https://github.com/MWBMPartners/MeedyaConverter/issues/551).
+
+MeedyaConverter must support hidden lead-in frames **fully**. These are pictures stored in an MP4 or MOV file only so that later pictures can be decoded. The file's edit list says they are never shown. Files cut or joined at an exact frame without re-encoding use them, in the middle of the file as well as at the start.
+
+- Inspection, previews, trimming, joining and verification use the shown pictures.
+- Re-encoded output holds only the shown pictures, with sound in step.
+- Copying into MP4 or MOV keeps every edit list entry, checked on the written file.
+- Output to a format that cannot hide pictures never exposes them silently: tell the user and let them choose.
