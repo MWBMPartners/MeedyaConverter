@@ -114,6 +114,13 @@
   `@AppStorage` + `.onChange`, as `DiscIdentifyView` already did. #507 filed for a
   MINOR: `.incomplete` MeedyaDB readiness is collapsed into a Bool, so a
   half-configured setup reports "wasn't requested" when it was.
+- **"SAME AS NetPLAYERapp / Go2My.Link", 14 Dec:** both are PRIVATE, so GitHub's scanners are NOT free there
+  (Go2My.Link: secret scanning/push protection/code security all OFF); their free checks are CI linters + a four-tier
+  Dependabot. MeedyaConverter is PUBLIC (scanners free), so nothing was missing; two real lessons applied: backport
+  now triggers on `push` to `main` (NOT `pull_request_target` — blocked by policy / read-only token seen in the
+  siblings) and **every action is pinned to a commit SHA** (found `dependency-review-action@v5` was a moving branch).
+  If MeedyaConverter ever goes private, CodeQL / dependency review / secret scanning / Scorecard upload stop working
+  free — see `docs/Security-Automation.md` §3a.
 - **SECURITY + DEPENDENCY AUTOMATION, 14 Dec (owner):** guide = `docs/Security-Automation.md`.
   Repo is public (free features). **There is no `release-candidate` BRANCH (RCs are tags) and
   Dependabot opens ZERO PRs if a `target-branch` doesn't exist — so RC is only a commented

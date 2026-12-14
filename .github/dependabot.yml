@@ -38,6 +38,10 @@
 # review, CI and security-backport workflows already include
 # `release-candidate`, and skip it gracefully until it exists.
 #
+# Every `uses:` in the workflows is pinned to a full commit SHA with the version
+# in a trailing comment (`@3d3c42e5… # v7.0.1`). Dependabot understands this
+# form: it proposes the new commit and rewrites the comment.
+#
 # Dependabot reads this file from the DEFAULT branch (`main`) only, so a
 # change here takes effect once it reaches `main`.
 #

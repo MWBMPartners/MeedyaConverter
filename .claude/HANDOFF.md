@@ -97,6 +97,30 @@ then the changes land as NEW commits on top, before commit 6.
   reviewed). The fixes then need a Fable re-review (the loop runs until a round is
   clean).
 
+### 🔁 FOLLOW-UP: "do the same as NetPLAYERapp & Go2My.Link" — owner request, 14 Dec
+
+Read (read-only, W11) the `.github/` of both private repos. **They are PRIVATE, so GitHub's scanners are NOT free
+there**: Go2My.Link's API shows secret scanning, push protection and code security all DISABLED (only Dependabot
+security updates on). Their "free checks" are their own tools in CI (PHPStan, PHPCS, `php -l`, markdownlint,
+JSON-schema, actionlint) plus a four-tier Dependabot. **MeedyaConverter is PUBLIC**, so it already gets the scanners
+free; the premise ("same, because private") does not apply, and what they have was already here or built on 14 Dec.
+
+**Lessons taken from them and applied:**
+1. **Backport trigger → `push` to `main`** (not `pull_request_target`): Go2My.Link found GitHub can block that trigger
+   by policy (run dies before any job starts); MeedyaDL found a PR merged by Dependabot gets a read-only token on it.
+   Added "skip if backport branch exists" (safe re-run). Lookup logic tested locally on 6 cases.
+2. **Every `uses:` pinned to a full commit SHA with a `# version` comment** (26 references, 11 workflows; both
+   siblings do this; closes the open part of SECURITY.md F-010 — ledger updated). SHAs resolved from GitHub with
+   `git ls-remote`, annotated tags dereferenced to the commit. Found: `dependency-review-action@v5` was a BRANCH
+   (moving) — now the exact `v5.0.1`.
+**Not copied:** PHP/markdown/JSON-schema linters (no PHP here; SwiftLint + actionlint already run).
+
+**Unverified claim to keep an eye on:** Go2My.Link says Dependabot "simply skips" a `target-branch` that does not
+exist. It has a `release-candidate` branch now, so that could not be tested. MeedyaConverter keeps RC as a commented
+template out of caution (SECURITY.md records the opposite fear).
+**For the owner (outside this repo):** Go2My.Link and NetPLAYERapp have no secret scanning (private, no paid plan);
+a free Gitleaks CI step would cover that. Not changed — sibling repos are read-only from here.
+
 ### 🔐 SECURITY + DEPENDENCY AUTOMATION — owner request, 14 Dec
 
 Owner asked for automated dependency updates + CodeQL + any free GitHub security

@@ -92,7 +92,7 @@ jobs:
       # dependencies and git-based version info is available.
       # ---------------------------------------------------------------------
       - name: Checkout repository
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # ---------------------------------------------------------------------
       # Step 2: Verify Swift version
@@ -116,7 +116,7 @@ jobs:
       # dependencies have changed.
       # ---------------------------------------------------------------------
       - name: Cache SPM dependencies
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: .build
           key: ${{ runner.os }}-spm-${{ hashFiles('Package.swift', 'Package.resolved') }}

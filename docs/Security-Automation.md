@@ -18,7 +18,8 @@ GitHub's settings.
 | --- | --- | --- | --- |
 | Dependency **version** updates (GitHub Actions + Swift packages), grouped, 7-day cooldown | `.github/dependabot.yml` | alpha, beta, main (release-candidate: template ready) | weekly, Mondays |
 | Dependency **security** updates | GitHub (setting already on) | opens on `main` only | as vulnerabilities are published |
-| Copy security fixes from `main` to the other branches | `dependabot-security-backport.yml` | alpha, beta, release-candidate | when a fix labelled `security` merges into `main` |
+| Copy security fixes from `main` to the other branches | `dependabot-security-backport.yml` | alpha, beta, release-candidate | on every push to `main`; acts only when the merged PR is labelled `security` (or `backport`) |
+| Every GitHub Action pinned to an exact commit, kept current by Dependabot | all workflows | — | permanent (see below) |
 | Auto-merge of safe Swift updates once every check is green | `dependabot-auto-merge.yml` | alpha, beta, release-candidate, main | after CI finishes on a Dependabot PR |
 | Code scanning of the app and CLI (Swift) | `codeql.yml` | pushes and PRs on main, beta, alpha, release-candidate; **weekly scan of every one that exists** | push, PR, weekly |
 | Code scanning of the CI workflows themselves (`actions` language) | `codeql.yml` | same | same |
@@ -34,15 +35,31 @@ Dependabot's config, scheduled workflows, `workflow_run` and `pull_request_targe
 workflows from the *default branch* only. They travel `wip/alpha-consolidation` →
 `alpha` → `beta` → `main` with the rest of the work.
 
+### Pinned actions
+
+Every `uses:` line in every workflow names an exact **commit** (a 40-character code),
+with the version it stands for in a comment, e.g.
+`actions/checkout@3d3c42e5… # v7.0.1`. A version *tag* can be quietly moved to different
+code by whoever controls the action; a commit cannot. Dependabot understands this form
+and proposes new commits (and updates the comment) as ordinary PRs. This is the same
+practice NetPLAYERapp and Go2My.Link use, and it closes the residual item in
+`SECURITY.md` F-010.
+
+One reference was worse than a tag: `actions/dependency-review-action@v5` named a
+*branch*, which moves with every commit to it. It is now pinned to the exact `v5.0.1`.
+
 ### How Dependabot is arranged (same idea as MeedyaDL and iHymns)
 
 * **Version updates** are repeated once per branch (as in MeedyaDL), so each branch gets
   its own weekly PR instead of waiting for a promotion. Minor and patch updates are
   *grouped* into one PR; **major updates arrive as separate PRs** and are never
   auto-merged.
-* **Security updates** can only open on `main` (a GitHub limitation, the same one
-  iHymns and MeedyaDL document). The backport workflow copies each merged fix onto the
-  other branches — the same approach as iHymns' `dependabot-security-backport.yml`.
+* **Security updates** can only open on `main` (a GitHub limitation that iHymns,
+  MeedyaDL and Go2My.Link all document). The backport workflow copies each merged fix
+  onto the other branches. It follows Go2My.Link's version, which starts from a *push to
+  `main`* rather than `pull_request_target`: GitHub can block that trigger by policy
+  (the run then fails before any job starts), and a PR merged by Dependabot's automation
+  gets a read-only token on that event, so the copy could not be pushed.
 * **Auto-merge is deliberately narrower than MeedyaDL's.** It merges only Swift package
   updates that are grouped minor/patch (or a single update within the same stable
   major), and only after *every* check is green. It never merges major bumps, `0.x`
@@ -183,6 +200,31 @@ a resolved file holds one flavour. So `swift-dependency-submission.yml` resolves
 `scripts/swift-dependency-snapshot.sh`. That script is unit-tested by hand against
 all three `Package.resolved` layouts; the workflow around it has **not yet run** — watch
 its first run (see Step 7).
+
+---
+
+## 3a. If this repository ever becomes private
+
+NetPLAYERapp and Go2My.Link are **private**, and that changes what is free. For a
+private repository GitHub charges separately for its security scanners (a plan called
+GitHub Advanced Security). Go2My.Link's settings show secret scanning, push protection
+and code security all **off**; only Dependabot security updates are on. What those two
+repositories run is their own tooling in CI — linters, PHPStan, `actionlint` — plus
+Dependabot.
+
+MeedyaConverter is **public**, so the scanners are free here and are all used. If it were
+made private, this is what would happen:
+
+| Keeps working for free | Stops working (needs the paid plan) |
+| --- | --- |
+| Dependabot version and security updates, and the backport and auto-merge workflows | CodeQL results (the `codeql.yml` upload fails) |
+| `actionlint` (`lint.yml`), the pin-hygiene check, SwiftLint, build and tests | Dependency Review (`dependency-review.yml`) |
+| Pinned actions | Secret scanning and push protection |
+| | Scorecard's upload to the Security tab; the Swift dependency graph and alerts |
+
+If that is ever planned, say so first: free replacements exist (for example Gitleaks
+for secrets and OSV-Scanner for dependencies) but they report into the job log rather
+than the Security tab, so they would be added at that point rather than in advance.
 
 ---
 

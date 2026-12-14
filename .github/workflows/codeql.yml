@@ -110,7 +110,7 @@ jobs:
       # Step 1: Check out the repository. For a scheduled scan of a non-default
       # branch, check out THAT branch; otherwise the default ref for the event.
       - name: Checkout repository
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ matrix.branch == 'default' && '' || matrix.branch }}
 
@@ -138,7 +138,7 @@ jobs:
       # Step 4: Cache SPM dependencies (Swift only)
       - name: Cache SPM dependencies
         if: matrix.language == 'swift'
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: .build
           key: ${{ runner.os }}-spm-codeql-${{ hashFiles('Package.swift', 'Package.resolved') }}
@@ -148,7 +148,7 @@ jobs:
 
       # Step 5: Initialize CodeQL
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@v4
+        uses: github/codeql-action/init@819595899d1cfe1cc8699600736abce75d59edb3 # v4
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.language == 'swift' && 'autobuild' || 'none' }}
@@ -158,7 +158,7 @@ jobs:
       # Step 6: Run CodeQL analysis. No explicit build step: under
       # `autobuild` the analyze step triggers CodeQL's own build.
       - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@v4
+        uses: github/codeql-action/analyze@819595899d1cfe1cc8699600736abce75d59edb3 # v4
         with:
           category: "/language:${{ matrix.language }}"
           ref: ${{ steps.target.outputs.ref }}
