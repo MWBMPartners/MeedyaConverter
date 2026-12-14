@@ -114,6 +114,18 @@
   `@AppStorage` + `.onChange`, as `DiscIdentifyView` already did. #507 filed for a
   MINOR: `.incomplete` MeedyaDB readiness is collapsed into a Bool, so a
   half-configured setup reports "wasn't requested" when it was.
+- **SECURITY + DEPENDENCY AUTOMATION, 14 Dec (owner):** guide = `docs/Security-Automation.md`.
+  Repo is public (free features). **There is no `release-candidate` BRANCH (RCs are tags) and
+  Dependabot opens ZERO PRs if a `target-branch` doesn't exist — so RC is only a commented
+  template.** **GitHub's dependency graph could not see any Swift package** (`Package.resolved`
+  is git-ignored; and one file can't hold both flavours: `DIRECT=1` Sparkle vs `APP_STORE=1`
+  ffmpeg-kit), so Dependabot alerts could never fire; fixed by `swift-dependency-submission.yml`
+  + `scripts/swift-dependency-snapshot.sh` (resolves both flavours, posts to the Dependency
+  Submission API). Dependabot = per-branch entries (MeedyaDL style) + backport workflow for
+  security fixes, which GitHub only opens on `main` (iHymns style). Auto-merge: Swift minor/patch
+  only, needs `RELEASE_PAT`. **Nothing has run on GitHub yet; nothing is live until it reaches
+  `main`** (default-branch-only triggers). Repo-settings writes are blocked from cloud sessions →
+  owner steps are in the guide.
 - **BUNDLE IDs CHANGED, 24 Nov (owner):** Direct = `com.MeedyaSuite.MeedyaConverter`,
   App Store/TestFlight = `com.MeedyaSuite.MeedyaConverter.Lite` (were `Ltd.MWBMpartners.…`);
   app group likewise. Only the IDs themselves and names derived from them were changed.

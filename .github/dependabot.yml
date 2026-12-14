@@ -2,49 +2,156 @@
 # MeedyaConverter — Dependabot configuration
 # Copyright © 2026 MWBM Partners Ltd. All rights reserved.
 #
-# Per SECURITY.md F-010 (T7 — supply-chain). Closes one half of the
-# residual recommendation: a CI-mediated upgrade flow that surfaces
-# every action / SPM version bump as a reviewable PR rather than
-# letting major-tag re-pointers (the `@v4` re-tag risk) slide
-# silently into a build.
+# Per SECURITY.md F-010 (T7 — supply-chain). Every action / SPM version bump
+# arrives as a reviewable PR rather than letting a re-pointed major tag
+# (the `@v4` re-tag risk) slide silently into a build.
 #
-# Two ecosystems active:
+# HOW THIS IS ORGANISED (modelled on MeedyaDL's .github/dependabot.yml)
+# ---------------------------------------------------------------------
+# Dependabot does two distinct things, and only the first is set here:
 #
-# * github-actions — weekly scan of `.github/workflows/*.yml` for
-#   newer releases of each `uses:` reference. Dependabot opens a
-#   PR per bump; the existing `dependency-review-action` workflow
-#   already gates new transitive dependencies.
+#  1. VERSION updates (this file). Each ecosystem is repeated once per
+#     channel branch, so every channel gets its own weekly, grouped
+#     minor/patch bump opened directly against it instead of waiting for a
+#     manual promotion that might not happen for weeks:
+#         alpha  ·  beta  ·  main (the default branch; no target-branch key)
+#     Minor and patch bumps are GROUPED into one PR per ecosystem per branch.
+#     MAJOR bumps are deliberately NOT grouped, so each one arrives as its own
+#     PR and is never auto-merged (dependabot-auto-merge.yml skips them).
+#     A 7-day `cooldown` means a release must have been public for a week
+#     before we are offered it — it blunts the "version published an hour ago
+#     is compromised" window. Cooldown never delays SECURITY updates.
 #
-# * swift — weekly scan of Package.swift's SPM dependencies. Lifts
-#   the three active deps (Sparkle, ffmpeg-kit, swift-argument-parser)
-#   AND the gated MeedyaSuite-core branch pin (which will become
-#   a tag pin per F-009/G-014 once the sibling repo cuts a tagged
-#   release).
+#  2. SECURITY updates (NOT configurable here). GitHub opens these only
+#     against the default branch (`main`) and ignores `target-branch`. They
+#     reach alpha / beta / release-candidate through
+#     `.github/workflows/dependabot-security-backport.yml`, which copies each
+#     merged security fix onto those branches and opens a PR on each.
 #
-# No `target-branch` is set, so Dependabot targets the repository's
-# DEFAULT branch (`main`). Dependabot reads this config only from the
-# default branch and opens its PRs against `target-branch` if set, or
-# the default branch otherwise — and that branch MUST exist on the
-# remote. An earlier revision pinned `target-branch: autopilot/2026-06-30`
-# (the transient run branch), which does not exist on origin; on merge
-# to main Dependabot would have found no such base branch and opened
-# ZERO update PRs, silently defeating this file's whole purpose. Omit
-# the key so it always tracks whatever the live default branch is.
+# THE release-candidate BRANCH DOES NOT EXIST YET
+# -----------------------------------------------
+# Release candidates are currently TAGS (v0.1.0-rc.N) cut from existing
+# branches. Do NOT add a `target-branch: "release-candidate"` entry until the
+# branch exists on origin: an earlier revision of this file pointed at a
+# branch that was not there, and Dependabot then opened ZERO update PRs. The
+# commented template at the bottom is ready to enable. The CodeQL, dependency
+# review, CI and security-backport workflows already include
+# `release-candidate`, and skip it gracefully until it exists.
+#
+# Dependabot reads this file from the DEFAULT branch (`main`) only, so a
+# change here takes effect once it reaches `main`.
+#
+# NOTE: the package graph. GitHub only raises Dependabot SECURITY ALERTS for
+# packages its dependency graph can see. For Swift that needs a committed
+# `Package.resolved`, which this repo currently git-ignores — see
+# docs/Security-Automation.md §"The one gap".
 # ============================================================================
 
 version: 2
 updates:
+  # ---------------------------------------------------------------------------
+  # GitHub Actions — security-sensitive (a compromised action runs with repo
+  # credentials), so these are reviewed, never auto-merged.
+  # ---------------------------------------------------------------------------
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    target-branch: "alpha"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "ci(deps)"
+    labels:
+      - "dependencies"
+      - "ci"
+    groups:
+      actions-minor-patch:
+        applies-to: version-updates
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    target-branch: "beta"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "ci(deps)"
+    labels:
+      - "dependencies"
+      - "ci"
+    groups:
+      actions-minor-patch:
+        applies-to: version-updates
+        update-types: ["minor", "patch"]
+
+  # main = the default branch. No `target-branch` key on purpose: it then
+  # always tracks whatever the live default branch is.
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
       day: "monday"
     open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: "ci(deps)"
     labels:
       - "dependencies"
       - "ci"
+    groups:
+      actions-minor-patch:
+        applies-to: version-updates
+        update-types: ["minor", "patch"]
+
+  # ---------------------------------------------------------------------------
+  # Swift Package Manager — Sparkle, ffmpeg-kit, swift-argument-parser, and
+  # the MeedyaSuite-core pin.
+  # ---------------------------------------------------------------------------
+  - package-ecosystem: "swift"
+    directory: "/"
+    target-branch: "alpha"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "deps"
+    labels:
+      - "dependencies"
+      - "swift"
+    groups:
+      swift-minor-patch:
+        applies-to: version-updates
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: "swift"
+    directory: "/"
+    target-branch: "beta"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "deps"
+    labels:
+      - "dependencies"
+      - "swift"
+    groups:
+      swift-minor-patch:
+        applies-to: version-updates
+        update-types: ["minor", "patch"]
 
   - package-ecosystem: "swift"
     directory: "/"
@@ -52,8 +159,37 @@ updates:
       interval: "weekly"
       day: "monday"
     open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
     commit-message:
       prefix: "deps"
     labels:
       - "dependencies"
       - "swift"
+    groups:
+      swift-minor-patch:
+        applies-to: version-updates
+        update-types: ["minor", "patch"]
+
+  # ---------------------------------------------------------------------------
+  # TEMPLATE — enable ONLY once the `release-candidate` branch exists on origin.
+  # Copy the same block for `github-actions`, changing the labels/prefix/group.
+  # ---------------------------------------------------------------------------
+  # - package-ecosystem: "swift"
+  #   directory: "/"
+  #   target-branch: "release-candidate"
+  #   schedule:
+  #     interval: "weekly"
+  #     day: "monday"
+  #   open-pull-requests-limit: 5
+  #   cooldown:
+  #     default-days: 7
+  #   commit-message:
+  #     prefix: "deps"
+  #   labels:
+  #     - "dependencies"
+  #     - "swift"
+  #   groups:
+  #     swift-minor-patch:
+  #       applies-to: version-updates
+  #       update-types: ["minor", "patch"]

@@ -10,7 +10,9 @@ name: "Dependency Review"
 
 on:
   pull_request:
-    branches: [main, beta, alpha]
+    # `release-candidate` does not exist yet; listing it is harmless and
+    # covers it the moment it is created.
+    branches: [main, beta, alpha, release-candidate]
 
 permissions:
   contents: read

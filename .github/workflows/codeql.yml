@@ -3,18 +3,31 @@
 # Copyright © 2026 MWBM Partners Ltd. All rights reserved.
 #
 # Runs GitHub CodeQL static analysis to detect security vulnerabilities,
-# code quality issues, and potential bugs in the Swift codebase.
+# code quality issues, and potential bugs. Two languages are scanned:
+#
+#   * swift    — the application, engine and CLI (macOS runner, autobuild)
+#   * actions  — the GitHub Actions workflows themselves (Linux runner, no
+#                build). Workflows hold the signing and notarisation secrets,
+#                so injection and permission mistakes there are real risks.
+#
+# WHICH BRANCHES ARE COVERED
+#   * pushes and pull requests on main, beta, alpha and release-candidate
+#     (`release-candidate` does not exist yet; listing it is harmless and
+#     means it is covered the moment it is created);
+#   * the weekly schedule scans EVERY one of those branches that exists, not
+#     only the default branch. GitHub runs a `schedule` trigger on the default
+#     branch only, so the `plan` job below fans the scheduled run out across
+#     the other branches. That catches newly published vulnerability patterns
+#     on branches nobody has pushed to lately.
 # ============================================================================
 
 name: "CodeQL Security Analysis"
 
-# Run on pushes to protected branches and on PRs targeting them.
-# Also run weekly to catch newly discovered vulnerability patterns.
 on:
   push:
-    branches: [main, beta, alpha]
+    branches: [main, beta, alpha, release-candidate]
   pull_request:
-    branches: [main, beta, alpha]
+    branches: [main, beta, alpha, release-candidate]
   schedule:
     # Run every Monday at 06:00 UTC for ongoing security monitoring
     - cron: '0 6 * * 1'
@@ -22,7 +35,7 @@ on:
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
-# Prevent duplicate runs on the same PR
+# Prevent duplicate runs on the same PR / branch
 concurrency:
   group: codeql-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
@@ -34,55 +47,97 @@ permissions:
   security-events: write
 
 jobs:
+  # --------------------------------------------------------------------------
+  # Decide which branches to analyse. On a push or PR that is just the branch
+  # that triggered the run (the sentinel "default"). On the weekly schedule it
+  # is every channel branch that exists on origin.
+  # --------------------------------------------------------------------------
+  plan:
+    name: Plan branches
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      branches: ${{ steps.plan.outputs.branches }}
+    steps:
+      - name: Work out the branches to scan
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" != "schedule" ]; then
+            echo 'branches=["default"]' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          found=()
+          for b in main beta alpha release-candidate; do
+            if git ls-remote --exit-code --heads "https://github.com/${REPO}.git" "$b" >/dev/null 2>&1; then
+              found+=("$b")
+            else
+              echo "::notice title=CodeQL schedule::Branch '$b' does not exist yet — skipped."
+            fi
+          done
+          json=$(jq -c -n '$ARGS.positional' --args "${found[@]}")
+          echo "Scheduled scan covers: $json"
+          echo "branches=$json" >> "$GITHUB_OUTPUT"
+
   analyze:
-    name: Analyze Swift
-    # macOS 15 runner already has Swift 6.3 preinstalled — no setup-swift needed
-    runs-on: macos-15
-    # Retained at 120 min as a safety net. With build-mode: autobuild
-    # CodeQL runs `xcodebuild`/`swift build` for us instead of our own
-    # explicit step, but the underlying instrumented-compile cost is
-    # the same — so the cap stays high to cover slow-runner cases.
+    name: Analyze ${{ matrix.language }} (${{ matrix.branch }})
+    needs: plan
+    # Swift needs the macOS toolchain; the workflow scanner needs nothing.
+    runs-on: ${{ matrix.language == 'swift' && 'macos-15' || 'ubuntu-latest' }}
+    # Retained at 120 min as a safety net for slow macOS runners. With
+    # build-mode: autobuild CodeQL runs `swift build` for us; the cost of the
+    # instrumented compile is the same as an explicit build step.
     #
-    # Timeline of CodeQL runs while diagnosing the variance:
-    #   2026-05-19  id 26129098306  manual + 75 min cap  ✅ 26 min total
-    #   2026-05-20  id 26124433339  manual + 75 min cap  ❌ cancelled at 75
-    #   2026-05-20  id 26147778531  manual + 75 min cap  ❌ cancelled at 77
-    #   2026-05-20  id 26176989617  manual + 120 min cap ❌ cancelled at 120
-    #   2026-05-20  id 26184254801  build-mode: none     ❌ Swift unsupports
-    #
-    # PR #415 first tried `build-mode: none`; the CodeQL action
-    # rejected it for Swift at init time:
-    #   "Swift does not support the none build mode. Please try using
-    #    one of the following build modes instead: autobuild, manual."
-    # Falling back to `autobuild` lets CodeQL run its own build rather
-    # than our explicit step — semantically similar to manual but
-    # routes the build through CodeQL's wrapper, which is arguably
-    # better-instrumented and may reduce variance.
+    # History (kept so nobody re-tries the dead ends): Swift rejects
+    # `build-mode: none` at init time ("Swift does not support the none build
+    # mode. Please try using one of the following build modes instead:
+    # autobuild, manual.") — see PR #415. The `actions` language is the
+    # opposite: it only supports `none`.
     timeout-minutes: 120
 
     strategy:
       fail-fast: false
       matrix:
-        language: ['swift']
+        language: ['swift', 'actions']
+        branch: ${{ fromJSON(needs.plan.outputs.branches) }}
 
     steps:
-      # Step 1: Check out the repository
+      # Step 1: Check out the repository. For a scheduled scan of a non-default
+      # branch, check out THAT branch; otherwise the default ref for the event.
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ matrix.branch == 'default' && '' || matrix.branch }}
 
-      # Step 2: Verify Swift version (already installed on runner)
+      # Step 2 (scheduled non-default scans only): the commit and ref the
+      # results must be attached to, so they appear against that branch in the
+      # Security tab rather than against `main`.
+      - name: Resolve scan target
+        id: target
+        env:
+          BRANCH: ${{ matrix.branch }}
+        run: |
+          if [ "$BRANCH" = "default" ]; then
+            echo "ref=" >> "$GITHUB_OUTPUT"
+            echo "sha=" >> "$GITHUB_OUTPUT"
+          else
+            echo "ref=refs/heads/${BRANCH}" >> "$GITHUB_OUTPUT"
+            echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Step 3: Verify Swift version (already installed on the macOS runner)
       - name: Verify Swift version
+        if: matrix.language == 'swift'
         run: swift --version
 
-      # Step 3: Cache SPM dependencies
-      #
-      # `build-mode: autobuild` (chosen in PR #415 after Swift rejected
-      # `build-mode: none`) DOES build the project — CodeQL routes
-      # `swift build` through its own wrapper rather than letting us
-      # run it directly. The cache therefore still helps cut SPM
-      # dependency download time on warm runners, same as in
-      # build.yml and release.yml.
+      # Step 4: Cache SPM dependencies (Swift only)
       - name: Cache SPM dependencies
+        if: matrix.language == 'swift'
         uses: actions/cache@v6
         with:
           path: .build
@@ -91,34 +146,20 @@ jobs:
             ${{ runner.os }}-spm-codeql-
             ${{ runner.os }}-spm-
 
-      # Step 4: Initialize CodeQL with build-mode: autobuild
-      #
-      # `autobuild` lets CodeQL run the build for us (via its
-      # internal `xcodebuild`/`swift build` wrapper) rather than us
-      # running it explicitly via a "Build for CodeQL analysis" step.
-      # For SPM projects this is functionally similar to running
-      # `swift build` manually but routes through a CodeQL-managed
-      # wrapper that integrates more cleanly with the extractor.
-      #
-      # `build-mode: none` was tried first (it's the GitHub-blog-post-
-      # recommended path for compiled languages) but the CodeQL Swift
-      # extractor refused: "Swift does not support the none build mode.
-      # Please try using one of the following build modes instead:
-      # autobuild, manual." See PR #415 commit history.
+      # Step 5: Initialize CodeQL
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v4
         with:
           languages: ${{ matrix.language }}
-          build-mode: autobuild
+          build-mode: ${{ matrix.language == 'swift' && 'autobuild' || 'none' }}
           # Use extended security queries for comprehensive analysis
           queries: security-extended
 
-      # Step 5: Run CodeQL analysis
-      #
-      # No explicit "Build for CodeQL analysis" step is needed under
-      # `build-mode: autobuild` — the CodeQL action runs its own
-      # build during the analyze step.
+      # Step 6: Run CodeQL analysis. No explicit build step: under
+      # `autobuild` the analyze step triggers CodeQL's own build.
       - name: Perform CodeQL Analysis
         uses: github/codeql-action/analyze@v4
         with:
           category: "/language:${{ matrix.language }}"
+          ref: ${{ steps.target.outputs.ref }}
+          sha: ${{ steps.target.outputs.sha }}

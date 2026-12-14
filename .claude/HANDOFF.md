@@ -97,6 +97,51 @@ then the changes land as NEW commits on top, before commit 6.
   reviewed). The fixes then need a Fable re-review (the loop runs until a round is
   clean).
 
+### 🔐 SECURITY + DEPENDENCY AUTOMATION — owner request, 14 Dec
+
+Owner asked for automated dependency updates + CodeQL + any free GitHub security
+features, covering **alpha, beta and release-candidate**, "like iHymns / MeedyaDL".
+Full guide with the owner's manual steps: **`docs/Security-Automation.md`**.
+
+**Found first (this shaped the work):** the repo is PUBLIC (all features free); Dependabot
+security updates, secret scanning, push protection and validity checks were ALREADY ON; code-scanning
+"default setup" is off (correct — our own `codeql.yml` is the advanced setup); 0 open alerts;
+`dependabot.yml` was already live on `main` (4 earlier action-bump PRs). **There is NO
+`release-candidate` branch** (RCs are tags `v0.1.0-rc.N`) — and Dependabot opens ZERO PRs if
+pointed at a branch that doesn't exist (earlier incident), so it is only in a commented template.
+**GitHub's dependency graph could not see ANY Swift package** (only Actions): `Package.resolved`
+is git-ignored, so Dependabot security alerts for Sparkle / ffmpeg-kit / swift-argument-parser
+could never fire. A single committed `Package.resolved` would not fix it either — Package.swift
+picks packages by flavour (`DIRECT=1` Sparkle, `APP_STORE=1` ffmpeg-kit).
+
+**Done (files):** `dependabot.yml` (actions + swift × alpha/beta/main, grouped minor/patch,
+7-day cooldown, majors NOT grouped); `codeql.yml` (+`actions` language; push/PR on all four
+branches; **weekly scan of every existing branch** via a `plan` job); `dependency-review.yml`,
+`security-check.yml`, `build.yml` (+release-candidate); NEW `dependabot-security-backport.yml`
+(from iHymns; label-based, handles merge commits), `dependabot-auto-merge.yml` (from MeedyaDL,
+STRICTER), `scorecard.yml` (OpenSSF), `swift-dependency-submission.yml` +
+`scripts/swift-dependency-snapshot.sh`; four labels created (`dependencies`, `ci`, `swift`,
+`backport`).
+
+**Owner decision flagged:** auto-merge covers Swift minor/patch only (never majors, 0.x or Actions),
+but SECURITY.md F-010 only asks for "reviewable PRs", so this means nobody reads those diffs.
+No `RELEASE_PAT` secret = no auto-merge. Owner can keep or refuse.
+
+**Verification — be honest about it:** all workflows pass local `actionlint` and the pin-hygiene
+script; Dependabot config parsed (6 unique entries); the auto-merge gate logic and the snapshot
+script were exercised on sample data (3 Package.resolved layouts, ssh URLs, branch pins, bad input).
+**NOT RUN:** none of the workflows has run on GitHub yet. Dependabot config, `schedule`,
+`workflow_run` and `pull_request_target` read the DEFAULT branch, so nothing is live until these
+files reach `main`. The CodeQL matrix change and the dependency-submission workflow are the
+likeliest to need a fix on first run — WATCH THEM (CodeQL only runs on pushes to
+main/beta/alpha, not wip). Repo-settings writes are blocked from cloud sessions, so the owner
+must do: private vulnerability reporting (currently OFF), "Allow Actions to create PRs",
+`RELEASE_PAT`, a ruleset for alpha/beta (only `main` requires CI today), optional non-provider
+secret patterns.
+
+**Not covered (stated in the guide):** bundled/called binaries (FFmpeg, cdrdao, MakeMKV, potrace,
+VTracer), the branch-pinned MeedyaSuite-core, Xcode / runner image.
+
 ### 🆔 BUNDLE IDs CHANGED — owner request, 24 Nov
 
 | Build | Old | New |

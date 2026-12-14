@@ -1,0 +1,98 @@
+# =============================================================================
+# MeedyaConverter — Swift dependency submission
+# Copyright © 2026 MWBM Partners Ltd. All rights reserved.
+#
+# THE PROBLEM THIS SOLVES
+# -----------------------
+# GitHub's dependency graph is what Dependabot SECURITY ALERTS and the
+# Dependency Review check read. For Swift it needs a committed
+# `Package.resolved`, which this repo git-ignores — so, without this workflow,
+# GitHub's graph lists only the GitHub Actions and NONE of Sparkle,
+# ffmpeg-kit or swift-argument-parser, and a vulnerability in any of them
+# would never raise an alert.
+#
+# Committing one Package.resolved would not be enough anyway: Package.swift
+# picks its packages by build flavour (DIRECT=1 adds Sparkle, APP_STORE=1 adds
+# ffmpeg-kit) and a resolved file holds only one flavour.
+#
+# WHAT IT DOES
+# ------------
+# Resolves the packages for each flavour (`swift package resolve` — downloads
+# nothing but package metadata, builds nothing), converts the result with
+# scripts/swift-dependency-snapshot.sh, and submits it to GitHub's Dependency
+# Submission API. The submitted list then appears under Insights → Dependency
+# graph and feeds Dependabot alerts.
+#
+# Runs on pushes to the channel branches, weekly, and on demand. Dependabot
+# alerts read the DEFAULT branch's graph (`main`), so the schedule (which
+# GitHub runs on the default branch) is what keeps that fresh.
+# =============================================================================
+
+name: Swift dependency submission
+
+on:
+  push:
+    branches: [main, beta, alpha, release-candidate]
+    paths:
+      - 'Package.swift'
+      - 'scripts/swift-dependency-snapshot.sh'
+      - '.github/workflows/swift-dependency-submission.yml'
+  schedule:
+    # Wednesday 06:30 UTC — after Monday's Dependabot / CodeQL runs.
+    - cron: '30 6 * * 3'
+  workflow_dispatch:
+
+concurrency:
+  group: swift-dependency-submission-${{ github.ref }}
+  cancel-in-progress: true
+
+# Submitting a snapshot needs contents: write (a GitHub API requirement for the
+# dependency-graph endpoint). Nothing in this job writes to the repository.
+permissions:
+  contents: write
+
+jobs:
+  submit:
+    name: Resolve and submit Swift packages
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve packages for each build flavour
+        run: |
+          set -euo pipefail
+          swift --version
+          mkdir -p "$RUNNER_TEMP/resolved"
+          for flavour in DIRECT APP_STORE; do
+            rm -f Package.resolved
+            env "${flavour}=1" swift package resolve
+            cp Package.resolved "$RUNNER_TEMP/resolved/${flavour}.json"
+            echo "Resolved ${flavour}: $(jq -r '[.pins // .object.pins // [] | .[] | .identity // .package] | join(", ")' Package.resolved)"
+          done
+          rm -f Package.resolved
+
+      - name: Build the dependency snapshot
+        env:
+          SHA: ${{ github.sha }}
+          REF: ${{ github.ref }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          scripts/swift-dependency-snapshot.sh Package.swift \
+            "Swift packages (Direct build)=$RUNNER_TEMP/resolved/DIRECT.json" \
+            "Swift packages (App Store build)=$RUNNER_TEMP/resolved/APP_STORE.json" \
+            > "$RUNNER_TEMP/snapshot.json"
+          echo "Packages in snapshot: $(jq '[.manifests[].resolved | length] | add' "$RUNNER_TEMP/snapshot.json")"
+
+      - name: Submit to the dependency graph
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh api --method POST "repos/${REPO}/dependency-graph/snapshots" \
+            --input "$RUNNER_TEMP/snapshot.json"
