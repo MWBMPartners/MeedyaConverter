@@ -13,7 +13,7 @@ Until 1.0, security response is best-effort on the latest minor version. Major v
 
 If you discover a security vulnerability in MeedyaConverter, we ask that you practice **responsible disclosure**. Please do **not** open a public issue.
 
-Instead, report vulnerabilities by emailing **<MeedyaConverter.Security@MWBMpartners.LTD>** with the following information:
+Instead, use GitHub's private **Report a vulnerability** button (Security tab of this repository), or report by emailing **<MeedyaConverter.Security@MWBMpartners.LTD>** with the following information:
 
 - A description of the vulnerability and its potential impact
 - Steps to reproduce the issue

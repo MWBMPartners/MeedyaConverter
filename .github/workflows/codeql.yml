@@ -98,7 +98,12 @@ jobs:
     # mode. Please try using one of the following build modes instead:
     # autobuild, manual.") — see PR #415. The `actions` language is the
     # opposite: it only supports `none`.
-    timeout-minutes: 120
+    #
+    # Timeout: healthy Swift runs take 16-27 min. Five weekly runs in
+    # Nov-Dec 2026 hung until the old 120-min cap cancelled them, so the cap
+    # is 60 min: a hang now frees the runner (and the 3-branch weekly
+    # fan-out) sooner.
+    timeout-minutes: 60
 
     strategy:
       fail-fast: false

@@ -3969,3 +3969,9 @@ media for E2E (rc soak), G-015 SHA-pin timing, gate-ledger #419–#427, release 
 
 - **#446** VideoUpload real YouTube/Vimeo upload — needs the user to register OAuth apps + supply credentials.
 - (others appended as they arise)
+
+## 🛡️ 30-DAY GITHUB SECURITY TRIAL — follow-up (2026-12-14)
+- Fixed 2 expression-injection patterns in `dev-build.yml` (dispatch inputs now passed via `env:`).
+- CodeQL `timeout-minutes` 120 → 60 (5 weekly runs hung to the cap Nov–Dec; healthy runs 16–27 min).
+- `.github/SECURITY.md` now points to GitHub's "Report a vulnerability" button (private reporting is on).
+- Cannot read code-scanning / secret-scanning alerts from here (token lacks scope / proxy block): owner to paste alerts from the Security tab. Trial not visible via API on Go2My.Link / NetPLAYERapp (private; CodeQL has no PHP support). Those repos are read-only for me (W11) unless owner authorises push access.

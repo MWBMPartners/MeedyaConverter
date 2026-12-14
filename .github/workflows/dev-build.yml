@@ -103,11 +103,15 @@ jobs:
       # -----------------------------------------------------------------
       - name: Compute version info
         id: version
+        env:
+          # Passed via env (not inline ${{ }}) so a dispatch input can never be
+          # parsed as shell - the CodeQL "expression injection" pattern.
+          BUILD_TYPE_INPUT: ${{ github.event.inputs.build_type }}
         run: |
           VERSION=$(cat VERSION | tr -d '[:space:]')
           BUILD_NUMBER=$(git rev-list --count HEAD)
           SHORT_SHA=$(git rev-parse --short HEAD)
-          BUILD_TYPE="${{ github.event.inputs.build_type || 'direct' }}"
+          BUILD_TYPE="${BUILD_TYPE_INPUT:-direct}"
 
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "build_number=${BUILD_NUMBER}" >> "$GITHUB_OUTPUT"
@@ -361,6 +365,8 @@ jobs:
       # Step 16: Build summary
       # -----------------------------------------------------------------
       - name: Build summary
+        env:
+          CREATE_DMG_INPUT: ${{ github.event.inputs.create_dmg }}
         run: |
           VERSION="${{ steps.version.outputs.version }}"
           BUILD="${{ steps.version.outputs.build_number }}"
@@ -376,7 +382,7 @@ jobs:
           echo "| Commit | ${SHORT_SHA} |" >> $GITHUB_STEP_SUMMARY
           echo "| Type | ${BUILD_TYPE} |" >> $GITHUB_STEP_SUMMARY
           echo "| Signed | ${SIGN_AVAILABLE:-false} |" >> $GITHUB_STEP_SUMMARY
-          echo "| DMG | ${{ github.event.inputs.create_dmg != 'false' }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| DMG | $([ "${CREATE_DMG_INPUT}" != "false" ] && echo true || echo false) |" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "### Download" >> $GITHUB_STEP_SUMMARY
           echo "Artifacts are available for **14 days** from the Actions tab." >> $GITHUB_STEP_SUMMARY
