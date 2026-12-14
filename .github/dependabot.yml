@@ -15,9 +15,11 @@
 #     minor/patch bump opened directly against it instead of waiting for a
 #     manual promotion that might not happen for weeks:
 #         alpha  ·  beta  ·  main (the default branch; no target-branch key)
-#     Minor and patch bumps are GROUPED into one PR per ecosystem per branch.
-#     MAJOR bumps are deliberately NOT grouped, so each one arrives as its own
-#     PR and is never auto-merged (dependabot-auto-merge.yml skips them).
+#     STANDING RULE W17: ALL updates (major, minor, patch, security) for a
+#     target branch are GROUPED into ONE PR per ecosystem per branch, to avoid
+#     PR merge races. A grouped PR may contain a major bump, so it is never
+#     auto-merged (dependabot-auto-merge.yml only merges single minor/patch
+#     updates, which grouping no longer produces).
 #     A 7-day `cooldown` means a release must have been public for a week
 #     before we are offered it — it blunts the "version published an hour ago
 #     is compromised" window. Cooldown never delays SECURITY updates.
@@ -72,9 +74,12 @@ updates:
       - "dependencies"
       - "ci"
     groups:
-      actions-minor-patch:
+      actions-all:
         applies-to: version-updates
-        update-types: ["minor", "patch"]
+        patterns: ["*"]
+      actions-security:
+        applies-to: security-updates
+        patterns: ["*"]
 
   - package-ecosystem: "github-actions"
     directory: "/"
@@ -91,9 +96,12 @@ updates:
       - "dependencies"
       - "ci"
     groups:
-      actions-minor-patch:
+      actions-all:
         applies-to: version-updates
-        update-types: ["minor", "patch"]
+        patterns: ["*"]
+      actions-security:
+        applies-to: security-updates
+        patterns: ["*"]
 
   # main = the default branch. No `target-branch` key on purpose: it then
   # always tracks whatever the live default branch is.
@@ -111,9 +119,12 @@ updates:
       - "dependencies"
       - "ci"
     groups:
-      actions-minor-patch:
+      actions-all:
         applies-to: version-updates
-        update-types: ["minor", "patch"]
+        patterns: ["*"]
+      actions-security:
+        applies-to: security-updates
+        patterns: ["*"]
 
   # ---------------------------------------------------------------------------
   # Swift Package Manager — Sparkle, ffmpeg-kit, swift-argument-parser, and
@@ -134,9 +145,12 @@ updates:
       - "dependencies"
       - "swift"
     groups:
-      swift-minor-patch:
+      swift-all:
         applies-to: version-updates
-        update-types: ["minor", "patch"]
+        patterns: ["*"]
+      swift-security:
+        applies-to: security-updates
+        patterns: ["*"]
 
   - package-ecosystem: "swift"
     directory: "/"
@@ -153,9 +167,12 @@ updates:
       - "dependencies"
       - "swift"
     groups:
-      swift-minor-patch:
+      swift-all:
         applies-to: version-updates
-        update-types: ["minor", "patch"]
+        patterns: ["*"]
+      swift-security:
+        applies-to: security-updates
+        patterns: ["*"]
 
   - package-ecosystem: "swift"
     directory: "/"
@@ -171,9 +188,12 @@ updates:
       - "dependencies"
       - "swift"
     groups:
-      swift-minor-patch:
+      swift-all:
         applies-to: version-updates
-        update-types: ["minor", "patch"]
+        patterns: ["*"]
+      swift-security:
+        applies-to: security-updates
+        patterns: ["*"]
 
   # ---------------------------------------------------------------------------
   # TEMPLATE — enable ONLY once the `release-candidate` branch exists on origin.

@@ -341,3 +341,7 @@ subprocesses to keep the proprietary app code licence-clean.
 - CodeQL `timeout-minutes` 120 → 60 (5 weekly runs hung to the cap Nov–Dec; healthy runs 16–27 min).
 - `.github/SECURITY.md` now points to GitHub's "Report a vulnerability" button (private reporting is on).
 - Cannot read code-scanning / secret-scanning alerts from here (token lacks scope / proxy block): owner to paste alerts from the Security tab. Trial not visible via API on Go2My.Link / NetPLAYERapp (private; CodeQL has no PHP support). Those repos are read-only for me (W11) unless owner authorises push access.
+- Cannot read code-scanning / secret-scanning alerts from here (token lacks scope / proxy block): owner to paste alerts from the Security tab. Trial not visible via API on Go2My.Link / NetPLAYERapp (private; CodeQL has no PHP support). Those repos are read-only for me (W11) unless owner authorises push access.
+
+## ✅ W17 added — one PR per target branch for dependency updates (2026-12-14)
+Repo rule in `.claude/standing_tasks.md`; `dependabot.yml` groups now `*-all` + `*-security` (patterns `*`). Auto-merge for Swift effectively off (grouped PRs may hold majors). **Owner/device-level:** paste this W17 text into Mac `~/.claude/CLAUDE.md` (cloud device file is lost on reset; I can't write it persistently).
