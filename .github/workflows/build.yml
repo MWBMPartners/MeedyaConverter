@@ -112,14 +112,17 @@ jobs:
       # MediaLanguagePolicy target). The checker fails if a copy was edited
       # here, if the lock leaves a file out, or if the pinned commit is not
       # part of MeedyaSuite-core's own history or its files differ from the
-      # copies (it downloads them — the core repository is public). A lookup
-      # that cannot be made FAILS the step; it never passes silently. The
-      # token only raises GitHub's hourly limit for that lookup. Runs early
-      # because it is quick and needs nothing built.
+      # copies (it downloads them). MeedyaSuite-core is PRIVATE, so the
+      # repository's own token cannot see it and GitHub answers "not found":
+      # the step reads it with the read-only secret MEEDYASUITE_CORE_READ_TOKEN
+      # (the same secret MeedyaDL uses; it needs read access to
+      # MWBMPartners/MeedyaSuite-core only). A lookup that cannot be made FAILS
+      # the step; it never passes silently. Runs early because it is quick and
+      # needs nothing built.
       # ---------------------------------------------------------------------
       - name: Check language policy copies (MWBM-MEDIA-LANG)
         env:
-          GITHUB_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ secrets.MEEDYASUITE_CORE_READ_TOKEN }}
         run: python3 scripts/media-lang/check_copies.py
 
       # ---------------------------------------------------------------------
