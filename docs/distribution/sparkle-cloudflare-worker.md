@@ -7,7 +7,7 @@ auto-update** path for the v0.2.0 Direct build, including the
 `update.mwbm.io` Cloudflare Worker that proxies GitHub Releases as
 a stable signed appcast feed.
 
-**Scope**: this is for the **Direct distribution** (`Ltd.MWBMpartners.MeedyaConverter`)
+**Scope**: this is for the **Direct distribution** (`com.MeedyaSuite.MeedyaConverter`)
 build only. The App Store Lite build uses the Mac App Store updates
 mechanism and never loads Sparkle.
 

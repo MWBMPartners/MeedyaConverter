@@ -17,7 +17,7 @@
 // host app's in-memory state. Data sharing between the app and the widget
 // extension is done via:
 //
-//   1. An App Group container (e.g. "group.ltd.MWBMpartners.MeedyaConverter")
+//   1. An App Group container (e.g. "group.com.MeedyaSuite.MeedyaConverter")
 //      for sharing UserDefaults and files.
 //   2. A shared JSON file written by the app with current encoding state,
 //      read by the widget's TimelineProvider.
@@ -49,7 +49,7 @@ private enum WidgetConstants {
     ///
     /// Must be registered in the Apple Developer portal and added to
     /// both the app and widget extension entitlements.
-    static let appGroupIdentifier = "group.ltd.MWBMpartners.MeedyaConverter"
+    static let appGroupIdentifier = "group.com.MeedyaSuite.MeedyaConverter"
 
     /// The filename for the shared encoding state JSON file.
     static let stateFileName = "widget_encoding_state.json"
@@ -480,7 +480,7 @@ struct EncodingProgressWidgetView: View {
 ///
 /// The widget uses the shared App Group container to read encoding state
 /// written by the main application. Both the app and extension must have
-/// the "group.ltd.MWBMpartners.MeedyaConverter" App Group entitlement.
+/// the "group.com.MeedyaSuite.MeedyaConverter" App Group entitlement.
 struct EncodingProgressWidget: Widget {
 
     /// The unique kind identifier for this widget.

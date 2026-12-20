@@ -448,13 +448,82 @@ extension ConverterEngineTests {
     }
 
     /// Verifies language code validation.
+    ///
+    /// This used to pin a 2-or-3-letters-only rule, which refused real BCP 47
+    /// tags such as `en-GB`, `zh-Hant` and `es-419`. The editor now reads
+    /// typed values with the shared language policy's reader (LANG-002):
+    /// tags and old three-letter codes are accepted; a name or garbage is
+    /// refused with a plain message.
     func test_streamMetadataEditor_languageValidation() {
         XCTAssertTrue(StreamMetadataEditor.isValidLanguageCode("eng"))
         XCTAssertTrue(StreamMetadataEditor.isValidLanguageCode("en"))
         XCTAssertTrue(StreamMetadataEditor.isValidLanguageCode("fra"))
+        XCTAssertTrue(StreamMetadataEditor.isValidLanguageCode("en-GB"))
+        XCTAssertTrue(StreamMetadataEditor.isValidLanguageCode("zh-Hant"))
+        XCTAssertTrue(StreamMetadataEditor.isValidLanguageCode("es-419"))
         XCTAssertFalse(StreamMetadataEditor.isValidLanguageCode(""))
         XCTAssertFalse(StreamMetadataEditor.isValidLanguageCode("1234"))
         XCTAssertFalse(StreamMetadataEditor.isValidLanguageCode("toolong"))
+        XCTAssertFalse(StreamMetadataEditor.isValidLanguageCode("English"))
+        XCTAssertFalse(StreamMetadataEditor.isValidLanguageCode("en_GB"))
+    }
+
+    /// What the editor shows for a typed language: the canonical form it is
+    /// saved as, a plain refusal with examples, or a note.
+    ///
+    /// Typing `eng` used to be kept as the TAG `eng` (with a "did you mean
+    /// en?" note), which wrote `und` into the file while the automatic title
+    /// said "English" (independent review, item 5). It is now read like a
+    /// file's value: `eng` → `en`, `fre` → `fr`.
+    func test_streamMetadataEditor_checkLanguageEntry() {
+        XCTAssertEqual(StreamMetadataEditor.checkLanguageEntry("EN-gb"), .valid(tag: "en-GB", note: nil))
+        XCTAssertEqual(StreamMetadataEditor.checkLanguageEntry("zh-hant-tw"), .valid(tag: "zh-Hant-TW", note: nil))
+        XCTAssertEqual(StreamMetadataEditor.checkLanguageEntry("  "), .empty)
+        guard case .invalid(let message) = StreamMetadataEditor.checkLanguageEntry("English") else {
+            return XCTFail("a language NAME is not a language code")
+        }
+        XCTAssertTrue(message.contains("not a language code"), message)
+        XCTAssertTrue(message.contains("en, pt-BR or zh-Hant"), "with examples: \(message)")
+        XCTAssertEqual(StreamMetadataEditor.checkLanguageEntry("eng"), .valid(tag: "en", note: "“eng” is saved as “en”."))
+        XCTAssertEqual(StreamMetadataEditor.checkLanguageEntry("fre"), .valid(tag: "fr", note: "“fre” is saved as “fr”."))
+        XCTAssertEqual(StreamMetadataEditor.checkLanguageEntry("und"), .valid(tag: "und", note: nil))
+        XCTAssertEqual(
+            StreamMetadataEditor.checkLanguageEntry("xx"),
+            .valid(tag: "xx", note: "“xx” is not a registered language code.")
+        )
+    }
+
+    /// What the editor warns about before Apply: what the output's language
+    /// field cannot store (review item 6). Ogg's free-text field stores it all.
+    func test_streamMetadataEditor_storageNote() {
+        XCTAssertEqual(
+            StreamMetadataEditor.storageNote(for: "en-GB", in: .mkv),
+            "This file type can only store the language, so “GB” will not be saved."
+        )
+        XCTAssertEqual(
+            StreamMetadataEditor.storageNote(for: "zh-Hant", in: .mp4),
+            "This file type can only store the language, so “Hant” will not be saved."
+        )
+        XCTAssertEqual(
+            StreamMetadataEditor.storageNote(for: "yue", in: .mkv),
+            "This file type can only store language codes from the older three-letter list (ISO 639-2), and “yue” is "
+                + "not on it, so it will be saved as “und” (not known)."
+        )
+        XCTAssertNil(StreamMetadataEditor.storageNote(for: "en-GB", in: .ogg))
+        XCTAssertNil(StreamMetadataEditor.storageNote(for: "de", in: .mkv))
+    }
+
+    /// The quick-pick list is in menu order: the person's languages first,
+    /// then alphabetical by name in the interface language, `und` last.
+    func test_streamMetadataEditor_suggestionsInMenuOrder() {
+        let english = StreamMetadataEditor.orderedLanguageSuggestions(
+            interfaceLocale: Locale(identifier: "en"), preferences: ["fr_FR"]
+        )
+        XCTAssertEqual(english.first, "fr", "the preference's group first")
+        XCTAssertEqual(english.last, "und", "special codes last")
+        // Alphabetical by English name: Arabic, Chinese…, Danish, Dutch …
+        XCTAssertEqual(Array(english.dropFirst().prefix(3)), ["ar", "zh", "zh-Hans"])
+        XCTAssertEqual(Set(english), Set(StreamMetadataEditor.commonLanguageTags))
     }
 
     /// Verifies edit set has edits detection.

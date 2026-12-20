@@ -35,6 +35,9 @@ struct KeyboardShortcutsView: View {
     /// Whether the reset confirmation alert is showing.
     @State private var showResetConfirmation: Bool = false
 
+    /// Local key-event monitor, live only while a row is recording (#331).
+    @State private var keyMonitor: Any?
+
     // MARK: - Body
 
     var body: some View {
@@ -142,59 +145,74 @@ struct KeyboardShortcutsView: View {
             }
         }
         .padding()
+        // Install a key monitor only while a row is actively recording (#331):
+        // the recorder was previously decorative ("Press a key..." with no
+        // capture), so a custom shortcut could never be assigned.
+        .onChange(of: recordingBindingID) { _, newValue in
+            if newValue != nil { installKeyMonitor() } else { removeKeyMonitor() }
+        }
+        .onDisappear { removeKeyMonitor() }
+    }
+
+    // MARK: - Key Recording (#331)
+
+    /// Begin capturing the next key-down and write it into the recording
+    /// binding. Escape (no modifiers) cancels; an unusable keystroke is
+    /// ignored and left to propagate.
+    private func installKeyMonitor() {
+        removeKeyMonitor()
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard let id = recordingBindingID else { return event }
+
+            let flags = event.modifierFlags
+            // Escape with no modifiers cancels recording (keyCode 53).
+            if event.keyCode == 53,
+               !flags.contains(.command), !flags.contains(.shift),
+               !flags.contains(.option), !flags.contains(.control) {
+                recordingBindingID = nil
+                return nil
+            }
+
+            guard let captured = ShortcutBinding.captureBinding(
+                characters: event.charactersIgnoringModifiers,
+                command: flags.contains(.command),
+                shift: flags.contains(.shift),
+                option: flags.contains(.option),
+                control: flags.contains(.control)
+            ), let index = shortcutManager.bindings.firstIndex(where: { $0.id == id }) else {
+                // Not a usable shortcut (no modifier / unmapped key) — let it pass.
+                return event
+            }
+
+            // Mutating a binding triggers the manager's didSet → save().
+            shortcutManager.bindings[index].key = captured.key
+            shortcutManager.bindings[index].modifiers = captured.modifiers
+            recordingBindingID = nil
+            return nil   // swallow the captured event
+        }
+    }
+
+    /// Remove the key monitor if one is installed.
+    private func removeKeyMonitor() {
+        if let monitor = keyMonitor {
+            NSEvent.removeMonitor(monitor)
+            keyMonitor = nil
+        }
     }
 
     // MARK: - Helpers
 
     /// Builds a human-readable display string for a shortcut binding.
     ///
-    /// Combines modifier symbols (Cmd, Shift, Opt, Ctrl) with the key
-    /// name into a compact representation like "⌘1" or "⌘⇧O".
+    /// Delegates to `ShortcutBinding.displayString`, which shares its key
+    /// table with `ShortcutBinding.keyEquivalent`. This used to be a private
+    /// copy of the same switch statement, which meant the symbol shown here
+    /// and the key actually bound at runtime were maintained separately and
+    /// could drift.
     ///
     /// - Parameter binding: The shortcut binding to display.
-    /// - Returns: A formatted shortcut string.
+    /// - Returns: A formatted shortcut string such as `⌘1` or `⌘⇧O`.
     private func shortcutDisplayString(for binding: ShortcutBinding) -> String {
-        var symbols: [String] = []
-
-        for mod in binding.modifiers {
-            switch mod.lowercased() {
-            case "command", "cmd":
-                symbols.append("\u{2318}")   // ⌘
-            case "shift":
-                symbols.append("\u{21E7}")   // ⇧
-            case "option", "alt":
-                symbols.append("\u{2325}")   // ⌥
-            case "control", "ctrl":
-                symbols.append("\u{2303}")   // ⌃
-            default:
-                break
-            }
-        }
-
-        let keyDisplay: String
-        switch binding.key.lowercased() {
-        case "return", "enter":
-            keyDisplay = "\u{21A9}"  // ↩
-        case "delete", "backspace":
-            keyDisplay = "\u{232B}"  // ⌫
-        case "tab":
-            keyDisplay = "\u{21E5}"  // ⇥
-        case "escape":
-            keyDisplay = "\u{238B}"  // ⎋
-        case "space":
-            keyDisplay = "\u{2423}"  // ␣
-        case "up":
-            keyDisplay = "\u{2191}"  // ↑
-        case "down":
-            keyDisplay = "\u{2193}"  // ↓
-        case "left":
-            keyDisplay = "\u{2190}"  // ←
-        case "right":
-            keyDisplay = "\u{2192}"  // →
-        default:
-            keyDisplay = binding.key.uppercased()
-        }
-
-        return symbols.joined() + keyDisplay
+        binding.displayString
     }
 }

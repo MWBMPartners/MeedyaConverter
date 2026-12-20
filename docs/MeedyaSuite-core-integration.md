@@ -27,11 +27,23 @@ Replace in MeedyaConverter:
 - `MetadataProviders.swift` (TheTVDB client) -> use meedya-core TheTVDB provider
 - Remove inline API clients for TMDB, MusicBrainz, Discogs, etc.
 
+> **Context, updated 2026-09-03.** Most "inline API clients" are still URL
+> **builders** only. The exception is **MusicBrainz**, which now executes for
+> real (#205): `MusicBrainzLookupService` + the `MetadataHTTPClient` seam issue
+> the request and parse the response, wired into the Metadata Tag Editor's
+> "Look Up…". So the native-Swift path is the source of truth for the keyless
+> MusicBrainz lookup; if meedya-core later provides lookups, it would replace or
+> supplement that path (and the still-builder-only keyed providers), not fill a
+> total void.
+
 ### Phase 4: Codec Integration
 Use meedya-core codec types in:
-- `CodecMetadataPreserver.swift`
-- `MetadataPassthrough.swift`
-- `StreamMetadataEditor.swift`
+- `CodecMetadataPreserver.swift` — still present, but dormant (zero references
+  outside its own file)
+- ~~`MetadataPassthrough.swift`~~ — **deleted** by the orphan sweep (`7f59196`);
+  drop it from this plan
+- `StreamMetadataEditor.swift` — the live equivalent is
+  `StreamMetadataEditorView` in `Sources/MeedyaConverter/Views/OutputSettingsView.swift`
 
 ## Files to Modify
 

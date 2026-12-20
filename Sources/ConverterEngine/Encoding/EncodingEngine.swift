@@ -7,6 +7,21 @@
 
 import Foundation
 
+// MARK: - EncodingJobNotice
+
+/// One plain-English warning about a job (see `EncodingEngine.jobNotices`).
+public struct EncodingJobNotice: Sendable, Equatable {
+    /// The job it is about.
+    public let jobID: UUID
+    /// The warning, ready to show.
+    public let message: String
+
+    public init(jobID: UUID, message: String) {
+        self.jobID = jobID
+        self.message = message
+    }
+}
+
 // MARK: - EncodingEngineError
 
 /// Errors from the encoding engine.
@@ -26,6 +41,13 @@ public enum EncodingEngineError: LocalizedError, Sendable {
     /// Insufficient disk space for encoding.
     case insufficientDiskSpace(available: String, estimated: String)
 
+    /// The job's stream choices or per-stream settings cannot be applied to
+    /// this source file — a picked stream number that does not exist or is
+    /// the wrong type, or per-stream settings that cannot be matched to an
+    /// output track (issue #530). Each string is one plain-English problem.
+    /// Refused before ffmpeg runs, so no track is ever edited by mistake.
+    case streamSelectionInvalid([String])
+
     public var errorDescription: String? {
         switch self {
         case .ffmpegUnavailable(let details):
@@ -38,6 +60,8 @@ public enum EncodingEngineError: LocalizedError, Sendable {
             return "Encoding failed (exit \(code)): \(stderr.prefix(500))"
         case .insufficientDiskSpace(let available, let estimated):
             return "Insufficient disk space. Available: \(available), estimated needed: \(estimated)"
+        case .streamSelectionInvalid(let problems):
+            return "The stream settings do not fit this file: " + problems.joined(separator: " ")
         }
     }
 }
@@ -102,11 +126,109 @@ public final class EncodingEngine: @unchecked Sendable {
     /// Cached FFprobe binary info.
     public private(set) var ffprobeInfo: FFmpegBinaryInfo?
 
-    /// The currently active process controller (for the running job).
-    private var activeController: FFmpegProcessController?
+    /// The process controllers for every FFmpeg pass currently in flight,
+    /// keyed by the ID of the `EncodingJobConfig` that owns the pass
+    /// (Issue #286).
+    ///
+    /// Previously a single `activeController` optional. That was correct
+    /// only while exactly one job could ever be running: with two jobs in
+    /// flight, whichever pass registered last owned the whole engine, so
+    /// `stopEncoding()` killed an arbitrary job and the first pass to
+    /// finish cleared the *other* job's controller — after which that job
+    /// could no longer be paused or stopped at all. Keying by job ID makes
+    /// every control operation route to the right process, and makes the
+    /// pass-end teardown remove only its own entry.
+    ///
+    /// A single job's multipass encode registers and unregisters one
+    /// controller per pass under the same key, so at most one entry per
+    /// job exists at a time.
+    private var activeControllers: [UUID: FFmpegProcessController] = [:]
+
+    /// Every job currently inside `encode(job:onProgress:)`, keyed by its
+    /// `EncodingJobConfig.id`, with how many `encode` calls for that id are
+    /// running (#508 commit 6).
+    ///
+    /// Why this exists at all: `activeControllers` only knows about a job
+    /// while one of its FFmpeg passes is actually running. Before the first
+    /// pass starts — during the source probe and, from #508, during an
+    /// auto-tag lookup that can take up to 30 seconds — a job has no
+    /// controller, so a Stop pressed then used to reach nothing and was
+    /// silently lost. This registry lets `stopEncoding()` and
+    /// `stopEncoding(jobID:)` record a stop for a job in that phase, which
+    /// `encode` honours before it starts FFmpeg.
+    ///
+    /// A COUNT, not a set, so that two `encode` calls for the same job id
+    /// running at once (which `ScriptingBridge` can cause today — an
+    /// existing bug, recorded in the #508 plan's follow-ups) cannot have the
+    /// first to finish wipe out the second's registration and stop flag.
+    ///
+    /// Only ever touched with `lock` held.
+    private var inFlightJobIDs: [UUID: Int] = [:]
+
+    /// Jobs in `inFlightJobIDs` that the user has asked to stop. Only an id
+    /// that is in flight is ever added, and an id is removed when its last
+    /// `encode` call ends, so a stop can never linger and cancel a later run
+    /// of the same job. Only ever touched with `lock` held.
+    private var stopRequestedJobIDs: Set<UUID> = []
 
     /// Lock for thread-safe state access.
     private let lock = NSLock()
+
+    // MARK: - Auto-tagging (#508)
+
+    /// Where this engine reads the auto-tag setting from at the start of
+    /// every job, or `nil` for an engine that never auto-tags.
+    ///
+    /// `nil` is the default. `AppViewModel.init` passes one for the app's own
+    /// engine (#508 commit 8), so a real app encode reads this; the
+    /// `meedya-convert` CLI, `APIServer`'s standalone engine, and any
+    /// encoding pipeline all build their own `EncodingEngine` with no
+    /// argument for this parameter, so it stays `nil` for them and they never
+    /// auto-tag. An engine with a source and the setting OFF (the shipped
+    /// default — see `AutoTagSettingsStore`'s header) behaves exactly like an
+    /// engine with no source: only the on/off switch is read (the TMDB key is
+    /// not even fetched), nothing is sent, nothing is published on
+    /// `autoTagEvents`, and the FFmpeg arguments are identical.
+    public let autoTagSettings: AutoTagSettingsSource?
+
+    /// What each job's auto-tag lookup did, as it happens. See
+    /// `AutoTagJobEvent`.
+    ///
+    /// - Buffers at most the NEWEST 64 events, dropping older ones, so an
+    ///   engine nobody listens to (the command-line tool, the API server's
+    ///   standalone engine, most tests) never piles events up in memory.
+    /// - An `AsyncStream` has ONE reader: two loops reading it at once would
+    ///   each see only some of the events. The app's `autoTagEventTask`
+    ///   (`AppViewModel.init`, #508 commit 8) is that one reader.
+    /// - Finished when the engine is released (`deinit`), so a reader's
+    ///   `for await` loop ends instead of waiting forever.
+    public let autoTagEvents: AsyncStream<AutoTagJobEvent>
+
+    /// The writing end of `autoTagEvents`. `AsyncStream.Continuation` is
+    /// safe to use from any thread, so it needs no lock.
+    private let autoTagEventContinuation: AsyncStream<AutoTagJobEvent>.Continuation
+
+    // MARK: - Job notices
+
+    /// Plain-English warnings about a job that the engine carried on with
+    /// but could not do exactly as asked — a per-stream setting that did not
+    /// apply, a track language kept as the source had it because the output
+    /// cannot hold it, cover art that could not be kept as a Matroska
+    /// attachment. Published as each job starts, before ffmpeg runs.
+    ///
+    /// Every notice is ALSO written to standard error as `Warning: …`, so the
+    /// command-line tool shows it (and a `--format json` report on standard
+    /// output stays clean). The app reads this stream into its Activity Log
+    /// (`AppViewModel`'s `jobNoticeTask`). Until the language policy's second
+    /// review round these were `print`ed to standard OUTPUT, which the app
+    /// never showed.
+    ///
+    /// Same rules as `autoTagEvents`: one reader, only the newest 64 kept
+    /// while nobody reads, finished when the engine is released.
+    public let jobNotices: AsyncStream<EncodingJobNotice>
+
+    /// The writing end of `jobNotices` (safe from any thread).
+    private let jobNoticeContinuation: AsyncStream<EncodingJobNotice>.Continuation
 
     // MARK: - Initialiser
 
@@ -117,11 +239,16 @@ public final class EncodingEngine: @unchecked Sendable {
     ///   - ffprobePath: Optional user-specified FFprobe path.
     ///   - tempDirectory: Optional custom temp directory.
     ///   - featureGate: Feature gate instance (defaults to all-unlocked).
+    ///   - autoTagSettings: Where to read the auto-tag setting from at the
+    ///     start of each job (#508). Defaults to `nil` — never auto-tag.
+    ///     Deliberately the LAST parameter and defaulted, so every existing
+    ///     `EncodingEngine(…)` call compiles and behaves exactly as before.
     public init(
         ffmpegPath: String? = nil,
         ffprobePath: String? = nil,
         tempDirectory: URL? = nil,
-        featureGate: FeatureGateProtocol = DefaultFeatureGate()
+        featureGate: FeatureGateProtocol = DefaultFeatureGate(),
+        autoTagSettings: AutoTagSettingsSource? = nil
     ) {
         self.bundleManager = FFmpegBundleManager(ffmpegPath: ffmpegPath, ffprobePath: ffprobePath)
         self.tempManager = TempFileManager(baseDirectory: tempDirectory)
@@ -132,6 +259,32 @@ public final class EncodingEngine: @unchecked Sendable {
         self.doviTool = DoviToolWrapper()
         self.hlgTools = HlgToolsWrapper()
         self.subtitleTonemapper = SubtitleTonemapWrapper()
+        self.autoTagSettings = autoTagSettings
+        let (events, continuation) = AsyncStream<AutoTagJobEvent>.makeStream(
+            bufferingPolicy: .bufferingNewest(64)
+        )
+        self.autoTagEvents = events
+        self.autoTagEventContinuation = continuation
+        let (notices, noticeContinuation) = AsyncStream<EncodingJobNotice>.makeStream(
+            bufferingPolicy: .bufferingNewest(64)
+        )
+        self.jobNotices = notices
+        self.jobNoticeContinuation = noticeContinuation
+    }
+
+    deinit {
+        // Ends any reader's `for await` loop over `autoTagEvents` and
+        // `jobNotices`. Items still in the buffer are delivered first;
+        // `finish()` only stops new ones.
+        autoTagEventContinuation.finish()
+        jobNoticeContinuation.finish()
+    }
+
+    /// Publishes one job notice: on standard error (for the command-line
+    /// tool and any log that captures it) and on `jobNotices` (for the app).
+    private func publishNotice(_ message: String, jobID: UUID) {
+        FileHandle.standardError.write(Data("Warning: \(message)\n".utf8))
+        jobNoticeContinuation.yield(EncodingJobNotice(jobID: jobID, message: message))
     }
 
     // MARK: - Configuration
@@ -181,21 +334,110 @@ public final class EncodingEngine: @unchecked Sendable {
 
     /// Encode a single job and report progress.
     ///
-    /// This is the main encoding entry point. It:
-    /// 1. Validates the input file exists
-    /// 2. Creates a temp directory for intermediary files
-    /// 3. Builds FFmpeg arguments from the job config
-    /// 4. Launches FFmpeg and monitors progress
-    /// 5. Cleans up temp files on completion
+    /// This is the main encoding entry point. In order, it:
+    /// 1. Records the job as in flight, so a Stop pressed before FFmpeg has
+    ///    started is remembered rather than lost (see step 6).
+    /// 2. Checks FFmpeg is configured, the input exists, the output folder
+    ///    is writable and there is at least 1 GB free.
+    /// 3. Creates a temp directory for intermediary files.
+    /// 4. Probes the source (a failed probe is tolerated) and checks the
+    ///    codec/container combination.
+    /// 5. Auto-tagging (#508) — ONLY when this engine was given an
+    ///    `autoTagSettings` source and the setting is on: looks the file up
+    ///    and works out which tags it lacks. See "Auto-tagging" below.
+    /// 6. Throws `CancellationError` if a stop was requested for this job,
+    ///    BEFORE any FFmpeg pass has started.
+    /// 7. Runs the Dolby Vision RPU extraction pass, when one is needed.
+    /// 8. Adjusts the job from the probe (HDR tone mapping, PQ→HLG routing,
+    ///    HLG signalling, HDR10 metadata), adds the looked-up tags from
+    ///    step 5 to its output tags, and runs any subtitle tone-map passes.
+    /// 9. Builds the FFmpeg arguments and runs the pass(es), reporting
+    ///    progress.
+    /// 10. Runs the Dolby Vision re-injection or DV-over-HLG passes, when
+    ///    needed.
+    /// 11. Writes a Kodi `.nfo` sidecar next to the output (#508 commit 7) —
+    ///    ONLY when step 5's lookup identified a film AND the setting read in
+    ///    step 5 asked for one (`AutoTagConfig.writeNFO`). See "The NFO
+    ///    sidecar (step 11)" below. Runs last, and only once, so the output
+    ///    it sits next to is guaranteed to already exist.
+    /// The temp directory is removed on the way out, however it ends.
+    ///
+    /// **Auto-tagging (step 5).** The setting is read once, at the start of
+    /// this job, so a change made mid-queue applies from the next job. The
+    /// lookup's missing tags are added to `outputMetadata`, which the
+    /// argument builder turns into `-metadata key=value` arguments; the
+    /// file's own tags still travel by the builder's usual
+    /// `-map_metadata 0`. Precedence, highest first:
+    ///   1. the job's own `outputMetadata`;
+    ///   2. the source file's own (non-blank) tags;
+    ///   3. looked-up tags — which only ever fill a key both of the above
+    ///      lack (`AutoTagMerge`, including aliases such as `date`/`year`).
+    /// A lookup that is skipped, finds nothing, is not confident, fails or
+    /// runs out of time NEVER fails the encode: the file is converted
+    /// exactly as it would have been without auto-tagging. What happened is
+    /// published on `autoTagEvents`. The app passes a settings source and
+    /// logs those events as Activity Log lines (#508 commit 8), so a real app
+    /// encode auto-tags whenever the Settings switch (commit 9) is on; the
+    /// `meedya-convert` CLI and any encoding pipeline never do, because their
+    /// `EncodingEngine` is built with no settings source at all.
+    ///
+    /// **The NFO sidecar (step 11).** `AutoTagNFOWriter.write` does the
+    /// actual writing (see its own doc comment for the three rules: never
+    /// overwrite, the output must exist first, never throw); this method
+    /// only decides WHEN to call it and publishes what happened. It uses the
+    /// SAME `AutoTagRequest` step 5 already read — never a second,
+    /// independently-timed read of the setting — so a job that started with
+    /// NFO writing on finishes with it on even if the setting were flipped
+    /// mid-job, and a job that started with it off never writes one no
+    /// matter what changes later. Skipped entirely (no write attempted, no
+    /// event published) when a stop was requested for this job by the time
+    /// this step runs: every FFmpeg pass has already finished successfully
+    /// by this point (an error from any earlier step would have already
+    /// thrown out of this method), so the ONE way the stop flag can still be
+    /// set here is `stopEncoding()` marking it and killing the controller at
+    /// almost the same moment the last pass was finishing anyway. Writing an
+    /// extra file for a job the user just asked to stop is the wrong side to
+    /// err on, and — mirroring how a lookup stopped mid-request publishes no
+    /// `.lookup` event at all — nothing is published either, so a reader of
+    /// `autoTagEvents` never sees an outcome for work that was deliberately
+    /// never attempted.
+    ///
+    /// **Stopping.** `stopEncoding()` / `stopEncoding(jobID:)` reach a job
+    /// in steps 1-6 through a stop flag rather than a running process: the
+    /// lookup notices within about a quarter of a second, and step 6 throws
+    /// before FFmpeg is ever launched. The step-6 check runs whether or not
+    /// auto-tagging is on, so a Stop pressed during the source probe is
+    /// honoured too; before #508 commit 6 such a Stop reached nothing and
+    /// the encode ran to the end regardless.
+    ///
+    /// What this does NOT cover: a Stop that arrives after step 6 while no
+    /// FFmpeg pass is registered — for example while the separate
+    /// `subtitle_tonemap` tool runs in step 8, or in the moment between two
+    /// passes — still reaches nothing, exactly as before #508. Nothing
+    /// re-checks the flag after step 6.
     ///
     /// - Parameters:
     ///   - job: The encoding job configuration.
     ///   - onProgress: Callback for progress updates.
     /// - Throws: `EncodingEngineError` if encoding fails.
+    ///   `CancellationError` if a stop was requested for this job before
+    ///   FFmpeg started, or the calling task was cancelled during an
+    ///   auto-tag lookup. (A stop that arrives while FFmpeg is running kills
+    ///   the process exactly as before #508; that usually surfaces as
+    ///   `EncodingEngineError.encodingFailed`, because the killed process
+    ///   exits with a non-zero status.)
     public func encode(
         job: EncodingJobConfig,
         onProgress: @escaping @Sendable (FFmpegProgressInfo) -> Void = { _ in }
     ) async throws {
+        // Registered FIRST, before anything that can take time, so a Stop
+        // pressed at any point before FFmpeg starts is recorded (step 1).
+        // The `defer` removes the registration and any stop flag however
+        // this call ends — success, failure or cancellation — so a flag can
+        // never outlive the run it was meant for.
+        beginTrackingJob(job.id)
+        defer { endTrackingJob(job.id) }
+
         guard let ffmpegPath = ffmpegInfo?.path else {
             throw EncodingEngineError.ffmpegUnavailable("FFmpeg not configured. Call configure() first.")
         }
@@ -234,6 +476,29 @@ public final class EncodingEngine: @unchecked Sendable {
         // Validate container-codec compatibility before encoding
         try validateCodecContainerCompatibility(job: job)
 
+        // Auto-tagging (#508, step 5). Here, and not earlier or later,
+        // because:
+        //   * it needs the probe (film or music, the running time that
+        //     scores a match, and the file's own tags that must not be
+        //     overwritten);
+        //   * a job that fails validation above costs no network request;
+        //   * nothing has been launched yet, so stopping during the lookup
+        //     costs nothing — in particular it is BEFORE the Dolby Vision
+        //     extraction pass below, which is itself an FFmpeg run.
+        // `tagsToAdd` is empty, and `identifiedFilm` is nil, whenever there is
+        // nothing to add or nothing was identified (no settings source,
+        // switched off, skipped, failed, …). `writeNFO` is this job's own
+        // resolved setting, read once here — step 11 reuses it rather than
+        // reading `autoTagSettings` a second time, so what was decided at the
+        // start of the job is exactly what happens at the end of it.
+        let autoTagResult = try await autoTagLookupIfSwitchedOn(job: job, sourceInfo: sourceInfo)
+
+        // Step 6: the last point before any FFmpeg pass. Deliberately runs
+        // whether or not a lookup ran (see the doc comment's "Stopping").
+        if isStopRequested(jobID: job.id) {
+            throw CancellationError()
+        }
+
         // Dolby Vision preservation pipeline (Phase 3.8)
         // If source has DV and we're re-encoding video (not passthrough),
         // extract the RPU to a temp file for re-injection after encoding.
@@ -261,6 +526,7 @@ public final class EncodingEngine: @unchecked Sendable {
                 pass: nil,
                 multipassLogPath: nil,
                 sourceDuration: sourceDuration,
+                jobID: job.id,
                 onProgress: { _ in } // Silent extraction
             )
             do {
@@ -277,10 +543,20 @@ public final class EncodingEngine: @unchecked Sendable {
             try? FileManager.default.removeItem(at: hevcES)
         }
 
+        var enrichedJob = job
+
+        // Looked-up tags (#508) fill only keys the job doesn't set itself:
+        // on a clash the job's own value wins. The runner already left out
+        // every key the job or the source file carries (`AutoTagMerge`), so
+        // this closure is a second line of defence for the job's tags, not
+        // the main rule. The file's own tags are not in `outputMetadata` at
+        // all — they reach the output through `-map_metadata 0` — which is
+        // why the runner, not this merge, is what protects them.
+        enrichedJob.outputMetadata.merge(autoTagResult.tagsToAdd) { jobValue, _ in jobValue }
+
         // Automatic HDR-to-SDR tone mapping trigger (Phase 3.9c / Issue #248)
         // When the source is HDR but the output codec or container cannot carry HDR,
         // automatically enable tone mapping to prevent washed-out colours.
-        var enrichedJob = job
         if let sourceInfo, sourceInfo.hasHDR,
            !job.profile.videoPassthrough,
            !job.profile.toneMapToSDR,
@@ -379,6 +655,7 @@ public final class EncodingEngine: @unchecked Sendable {
                         pass: nil,
                         multipassLogPath: nil,
                         sourceDuration: sourceDuration,
+                        jobID: job.id,
                         onProgress: { _ in } // Silent extraction
                     )
                 }
@@ -399,6 +676,66 @@ public final class EncodingEngine: @unchecked Sendable {
             }
         }
 
+        // The source's streams (#530). A fresh probe of the actual input is
+        // the authority — it replaces whatever list the app attached when the
+        // job was queued (the file could have changed since). When the probe
+        // failed, the job keeps the app's list, if it had one.
+        if let sourceInfo {
+            enrichedJob.sourceStreams = sourceInfo.streams
+        }
+
+        // Refuse, in plain words, stream choices that do not fit this file
+        // (a missing or wrong-type stream number) and per-stream settings that
+        // cannot be matched to an output track — rather than let ffmpeg edit
+        // or pick whichever track happens to share the number (#530).
+        let streamProblems = enrichedJob.streamSelectionProblems()
+        guard streamProblems.isEmpty else {
+            throw EncodingEngineError.streamSelectionInvalid(streamProblems)
+        }
+        // Per-stream settings aimed at a stream that is simply not in this
+        // output (a profile made on a different file, say) cannot apply; say
+        // so in the log rather than drop them without a word.
+        for skipped in enrichedJob.skippedStreamSettings() {
+            publishNotice("Not applied — \(skipped)", jobID: job.id)
+        }
+
+        // Cover art in a Matroska output (see `AttachedPictures`): ffmpeg's
+        // Matroska muxer turns an attached picture into a one-frame video
+        // TRACK, so each picture is first copied, byte for byte, out of the
+        // source into this job's temporary folder, and the command attaches
+        // the copy under the picture's own name and description. A picture
+        // that cannot be copied is left out, and the notes below say so. The
+        // copies are removed with the temporary folder when the job ends.
+        // The copying is `AttachedPictures.copyPictures`, which pipelines,
+        // the Shortcuts action and the quality preview use too, so the paths
+        // cannot drift apart. A copy that fails is not fatal: the picture is
+        // left out, and `trackWritingNotes()` reports that.
+        let pictureCopies = await AttachedPictures.copyPictures(
+            enrichedJob.attachedPicturesNeedingCopies(), from: job.inputURL, into: tempDir
+        ) { arguments in
+            try await runFFmpegPass(
+                ffmpegPath: ffmpegPath,
+                arguments: arguments,
+                pass: nil,
+                multipassLogPath: nil,
+                sourceDuration: nil,
+                jobID: job.id,
+                onProgress: { _ in }
+            )
+        }
+        // ALWAYS replaced, even with nothing: `attachedPictureFiles` is saved
+        // with a job, so a job file could carry paths from an earlier run (or
+        // written by hand) — only copies made just now, in this job's own
+        // temporary folder, may be attached. It used to be set only when a
+        // copy was made (found in the second independent review).
+        enrichedJob.attachedPictureFiles = pictureCopies
+
+        // What the output will keep differently from the source, and why
+        // (see `FFmpegArgumentBuilder.trackWritingNotes()`).
+        for note in enrichedJob.trackWritingNotes() {
+            publishNotice(note, jobID: job.id)
+        }
+
         // Build FFmpeg arguments
         let arguments = enrichedJob.buildArguments()
 
@@ -411,6 +748,7 @@ public final class EncodingEngine: @unchecked Sendable {
                 pass: 1,
                 multipassLogPath: tempDir.appendingPathComponent("multipass/pass").path,
                 sourceDuration: sourceDuration,
+                jobID: job.id,
                 onProgress: { info in
                     // Scale pass 1 progress to 0-50%
                     var scaled = info
@@ -426,6 +764,7 @@ public final class EncodingEngine: @unchecked Sendable {
                 pass: 2,
                 multipassLogPath: tempDir.appendingPathComponent("multipass/pass").path,
                 sourceDuration: sourceDuration,
+                jobID: job.id,
                 onProgress: { info in
                     // Scale pass 2 progress to 50-100%
                     var scaled = info
@@ -441,6 +780,7 @@ public final class EncodingEngine: @unchecked Sendable {
                 pass: nil,
                 multipassLogPath: nil,
                 sourceDuration: sourceDuration,
+                jobID: job.id,
                 onProgress: onProgress
             )
         }
@@ -463,6 +803,7 @@ public final class EncodingEngine: @unchecked Sendable {
                 arguments: extractArgs,
                 pass: nil, multipassLogPath: nil,
                 sourceDuration: nil,
+                jobID: job.id,
                 onProgress: { _ in }
             )
 
@@ -490,6 +831,7 @@ public final class EncodingEngine: @unchecked Sendable {
                 arguments: remuxArgs,
                 pass: nil, multipassLogPath: nil,
                 sourceDuration: nil,
+                jobID: job.id,
                 onProgress: { _ in }
             )
 
@@ -541,6 +883,7 @@ public final class EncodingEngine: @unchecked Sendable {
                     arguments: extractArgs,
                     pass: nil, multipassLogPath: nil,
                     sourceDuration: nil,
+                    jobID: job.id,
                     onProgress: { _ in }
                 )
 
@@ -568,6 +911,7 @@ public final class EncodingEngine: @unchecked Sendable {
                     arguments: remuxArgs,
                     pass: nil, multipassLogPath: nil,
                     sourceDuration: nil,
+                    jobID: job.id,
                     onProgress: { _ in }
                 )
             } catch {
@@ -579,6 +923,26 @@ public final class EncodingEngine: @unchecked Sendable {
             try? FileManager.default.removeItem(at: dvRPU)
             try? FileManager.default.removeItem(at: hevcES)
             try? FileManager.default.removeItem(at: injectedES)
+        }
+
+        // Step 11 (#508 commit 7): the Kodi .nfo sidecar. Deliberately the
+        // VERY LAST thing this method does — after the single/multi-pass
+        // encode above AND both DV blocks — so `job.outputURL` is guaranteed
+        // to already hold the finished file `AutoTagNFOWriter.write` needs to
+        // sit next to. See this method's own doc comment, "The NFO sidecar
+        // (step 11)", for the stop decision below.
+        if let identifiedFilm = autoTagResult.identifiedFilm, autoTagResult.writeNFO {
+            if isStopRequested(jobID: job.id) {
+                // A stop landed for this job at almost the exact moment the
+                // last pass finished anyway (every earlier throwing point
+                // above would already have exited this method otherwise).
+                // Deliberately no write and no event — see the doc comment.
+            } else {
+                let outcome = AutoTagNFOWriter.write(film: identifiedFilm, nextTo: job.outputURL)
+                autoTagEventContinuation.yield(
+                    AutoTagJobEvent(jobID: job.id, fileName: job.inputURL.lastPathComponent, kind: .nfo(outcome))
+                )
+            }
         }
     }
 
@@ -725,40 +1089,242 @@ public final class EncodingEngine: @unchecked Sendable {
 
     // MARK: - Process Control
 
-    /// Pause the currently running encoding process.
+    /// Pause every encoding process currently in flight.
+    ///
+    /// With a single job running — the only case before Issue #286 — this
+    /// is byte-identical to the previous single-controller behaviour.
     public func pauseEncoding() {
-        lock.lock()
-        defer { lock.unlock() }
-        activeController?.pauseEncoding()
+        for controller in currentControllers() {
+            controller.pauseEncoding()
+        }
     }
 
-    /// Resume a paused encoding process.
+    /// Resume every paused encoding process.
     public func resumeEncoding() {
-        lock.lock()
-        defer { lock.unlock() }
-        activeController?.resumeEncoding()
+        for controller in currentControllers() {
+            controller.resumeEncoding()
+        }
     }
 
-    /// Cancel/stop the currently running encoding process.
+    /// Cancel/stop every encoding process currently in flight.
+    ///
+    /// Also records a stop for every job inside `encode` that has not
+    /// started FFmpeg yet (#508 commit 6) — one being probed or auto-tagged —
+    /// which then throws `CancellationError` before launching anything. How
+    /// a RUNNING FFmpeg process is stopped is unchanged. With nothing in
+    /// flight this still does nothing at all.
     public func stopEncoding() {
-        lock.lock()
-        defer { lock.unlock() }
-        activeController?.stopEncoding()
+        lock.withLock {
+            stopRequestedJobIDs.formUnion(inFlightJobIDs.keys)
+        }
+        for controller in currentControllers() {
+            controller.stopEncoding()
+        }
     }
 
-    /// Whether an encoding process is currently running.
+    /// Pause only the pass belonging to `jobID`. A no-op when that job has
+    /// no pass in flight.
+    public func pauseEncoding(jobID: UUID) {
+        controller(forJobID: jobID)?.pauseEncoding()
+    }
+
+    /// Resume only the pass belonging to `jobID`. A no-op when that job has
+    /// no pass in flight.
+    public func resumeEncoding(jobID: UUID) {
+        controller(forJobID: jobID)?.resumeEncoding()
+    }
+
+    /// Stop only the job `jobID`: its FFmpeg pass if one is running, and —
+    /// from #508 commit 6 — a stop flag if it is inside `encode` but has not
+    /// started FFmpeg yet (see `stopEncoding()`). Other jobs are untouched.
+    /// A no-op when that job is not in flight at all: no flag is recorded
+    /// for a job that isn't running, so a stale stop can never cancel it
+    /// when it does run later.
+    public func stopEncoding(jobID: UUID) {
+        lock.withLock {
+            if inFlightJobIDs[jobID] != nil {
+                stopRequestedJobIDs.insert(jobID)
+            }
+        }
+        controller(forJobID: jobID)?.stopEncoding()
+    }
+
+    /// Whether at least one encoding process is currently running.
     public var isEncoding: Bool {
+        currentControllers().contains { $0.isRunning }
+    }
+
+    /// The number of FFmpeg passes currently registered with the engine.
+    ///
+    /// Exposed for tests and diagnostics — the runner in `AppViewModel`
+    /// tracks its own in-flight count and does not consult this.
+    public var activeControllerCount: Int {
         lock.lock()
         defer { lock.unlock() }
-        return activeController?.isRunning ?? false
+        return activeControllers.count
     }
 
     // MARK: - Private Helpers
 
-    /// Thread-safe setter for the active controller (avoids NSLock in async context).
-    private nonisolated func setActiveController(_ controller: FFmpegProcessController?) {
+    /// Registers one `encode` call for `jobID` (see `inFlightJobIDs`).
+    private func beginTrackingJob(_ jobID: UUID) {
+        lock.withLock {
+            inFlightJobIDs[jobID, default: 0] += 1
+        }
+    }
+
+    /// Ends one `encode` call for `jobID`. When it was the last one for that
+    /// id, the id AND its stop flag are removed, so neither outlives the run.
+    private func endTrackingJob(_ jobID: UUID) {
+        lock.withLock {
+            let remaining = (inFlightJobIDs[jobID] ?? 1) - 1
+            if remaining > 0 {
+                inFlightJobIDs[jobID] = remaining
+            } else {
+                inFlightJobIDs.removeValue(forKey: jobID)
+                stopRequestedJobIDs.remove(jobID)
+            }
+        }
+    }
+
+    /// Whether a stop has been requested for `jobID` since it started.
+    /// Cheap and safe from any thread: the auto-tag runner polls it every
+    /// quarter of a second from a background task.
+    private func isStopRequested(jobID: UUID) -> Bool {
+        lock.withLock { stopRequestedJobIDs.contains(jobID) }
+    }
+
+    /// What `autoTagLookupIfSwitchedOn` learned, beyond the tags it already
+    /// resolved for `encode` to merge into `outputMetadata`. Kept as its own
+    /// small type — rather than returning `AutoTagLookupReport` itself, or a
+    /// bare tuple — so that `encode`'s step 11 (the NFO write) reads as "the
+    /// two facts it actually needs", not "reach into a report meant for
+    /// something else".
+    private struct AutoTagStepResult {
+        /// Tags to merge into the job's `outputMetadata`. Empty whenever
+        /// there is nothing to add (see `autoTagLookupIfSwitchedOn`'s doc
+        /// comment for every case that leaves this empty).
+        let tagsToAdd: [String: String]
+
+        /// The film step 5's lookup identified, if any — copied straight
+        /// from `AutoTagLookupReport.identifiedFilm`. `nil` for a skip, a
+        /// failure, no match, an ambiguous or below-threshold result, AND
+        /// always `nil` for a music match (see that property's own doc
+        /// comment in `AutoTagRunner.swift`). Step 11 only ever attempts an
+        /// NFO write when this is non-`nil`.
+        let identifiedFilm: MetadataResult?
+
+        /// This job's resolved `AutoTagConfig.writeNFO`, read once alongside
+        /// everything else in step 5. `false` whenever there was no request
+        /// at all (no settings source, or switched off) — matching
+        /// `tagsToAdd`/`identifiedFilm` being empty/`nil` in that case, so a
+        /// caller never needs to check "was there even a request?" itself.
+        let writeNFO: Bool
+    }
+
+    /// Step 5 of `encode`: runs the auto-tag lookup when this engine has a
+    /// settings source and the setting is on, publishes what happened on
+    /// `autoTagEvents`, and returns the tags to add (empty whenever nothing
+    /// is to be added) together with the two facts step 11 (the NFO write)
+    /// needs from this same, single settings read.
+    ///
+    /// - Throws: `CancellationError` only — when the job is stopped, or the
+    ///   calling task cancelled, during the lookup. Nothing else a lookup
+    ///   does can make this throw, so a lookup can never fail an encode.
+    private func autoTagLookupIfSwitchedOn(
+        job: EncodingJobConfig,
+        sourceInfo: MediaFile?
+    ) async throws -> AutoTagStepResult {
+        // Read ONCE per job, now — never cached across jobs — so flipping
+        // the setting mid-queue applies from the next job. `nil` means no
+        // settings source or switched off: no events, no requests, and the
+        // encode is exactly what it would have been without auto-tagging.
+        // This same `request` is also where `writeNFO` below comes from —
+        // step 11 never reads `autoTagSettings` a second time.
+        guard let request = autoTagSettings?.currentRequest() else {
+            return AutoTagStepResult(tagsToAdd: [:], identifiedFilm: nil, writeNFO: false)
+        }
+
+        let jobID = job.id
+        let fileName = job.inputURL.lastPathComponent
+        let events = autoTagEventContinuation
+
+        let report: AutoTagLookupReport
+        if let sourceInfo {
+            do {
+                report = try await AutoTagRunner.run(
+                    request: request,
+                    source: sourceInfo,
+                    jobTags: job.outputMetadata,
+                    shouldStop: { self.isStopRequested(jobID: jobID) },
+                    onLookingUp: { provider in
+                        events.yield(AutoTagJobEvent(jobID: jobID, fileName: fileName, kind: .lookingUp(provider)))
+                    }
+                )
+            } catch is CancellationError {
+                // A stop (or the task being cancelled). Passed on so the
+                // job ends as stopped; no `.lookup` event is published.
+                throw CancellationError()
+            } catch {
+                // Not expected: `AutoTagRunner.run` is documented to throw
+                // only `CancellationError`, turning every other problem into
+                // a report. Handled anyway because a tagging helper must
+                // never be able to fail an encode. The error's own text is
+                // deliberately NOT included: this path has no guarantee it
+                // went through the TMDB key redaction, and a URL-bearing
+                // error description could carry the key. Its type name
+                // cannot.
+                report = AutoTagLookupReport(
+                    outcome: .failed(reason: "The lookup failed unexpectedly (\(type(of: error)))."),
+                    provider: nil
+                )
+            }
+        } else {
+            // The probe failed (`encode` tolerates that and carries on), so
+            // there is nothing to identify the file from.
+            report = AutoTagLookupReport(
+                outcome: .skipped(reason: AutoTagRunner.Reasons.emptyProbe),
+                provider: nil
+            )
+        }
+
+        events.yield(AutoTagJobEvent(jobID: jobID, fileName: fileName, kind: .lookup(report)))
+        return AutoTagStepResult(
+            tagsToAdd: report.metadataToAdd,
+            identifiedFilm: report.identifiedFilm,
+            writeNFO: request.config.writeNFO
+        )
+    }
+
+    /// A lock-protected snapshot of every registered controller.
+    ///
+    /// Taken as a snapshot so the (potentially blocking) signal calls above
+    /// happen with `lock` released — a controller's own `pauseEncoding()`
+    /// takes its own lock, and holding both would invite a deadlock.
+    private func currentControllers() -> [FFmpegProcessController] {
         lock.lock()
-        activeController = controller
+        defer { lock.unlock() }
+        return Array(activeControllers.values)
+    }
+
+    /// The controller registered for `jobID`, if any.
+    private func controller(forJobID jobID: UUID) -> FFmpegProcessController? {
+        lock.lock()
+        defer { lock.unlock() }
+        return activeControllers[jobID]
+    }
+
+    /// Thread-safe registration of a job's active controller (avoids NSLock in async context).
+    private nonisolated func setActiveController(
+        _ controller: FFmpegProcessController?,
+        forJobID jobID: UUID
+    ) {
+        lock.lock()
+        if let controller {
+            activeControllers[jobID] = controller
+        } else {
+            activeControllers.removeValue(forKey: jobID)
+        }
         lock.unlock()
     }
 
@@ -766,8 +1332,15 @@ public final class EncodingEngine: @unchecked Sendable {
     ///
     /// Used by the CLI manifest command and other tools that need to execute
     /// FFmpeg directly with custom arguments (e.g., variant encoding).
+    ///
+    /// - Parameter jobID: Key under which the pass registers its process
+    ///   controller, so `pauseEncoding(jobID:)`/`stopEncoding(jobID:)` can
+    ///   target it. Defaults to a fresh UUID, which keeps every existing
+    ///   caller compiling and behaving exactly as before (the pass is still
+    ///   reachable via the un-keyed `stopEncoding()`, which signals all).
     public func runFFmpeg(
         arguments: [String],
+        jobID: UUID = UUID(),
         onProgress: @escaping @Sendable (FFmpegProgressInfo) -> Void
     ) async throws {
         guard let ffmpegPath = ffmpegInfo?.path else {
@@ -779,26 +1352,33 @@ public final class EncodingEngine: @unchecked Sendable {
             pass: nil,
             multipassLogPath: nil,
             sourceDuration: nil,
+            jobID: jobID,
             onProgress: onProgress
         )
     }
 
     /// Run a single FFmpeg pass (or the entire encode for single-pass).
+    ///
+    /// `jobID` scopes the pass's process controller so that concurrent jobs
+    /// (Issue #286) cannot clear each other's registration on pass end.
     private func runFFmpegPass(
         ffmpegPath: String,
         arguments: [String],
         pass: Int?,
         multipassLogPath: String?,
         sourceDuration: TimeInterval?,
+        jobID: UUID,
         onProgress: @escaping @Sendable (FFmpegProgressInfo) -> Void
     ) async throws {
         let controller = FFmpegProcessController(binaryPath: ffmpegPath)
         controller.sourceDuration = sourceDuration
 
-        setActiveController(controller)
+        setActiveController(controller, forJobID: jobID)
 
         defer {
-            setActiveController(nil)
+            // Remove only THIS job's entry — a sibling job's controller
+            // must survive this pass ending (Issue #286).
+            setActiveController(nil, forJobID: jobID)
         }
 
         // Modify arguments for multipass if needed

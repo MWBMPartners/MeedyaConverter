@@ -57,7 +57,7 @@ struct JobQueueView: View {
             }
             Button("Continue Encoding", role: .cancel) {}
         } message: {
-            Text("This will stop the current encoding job. The partial output file will be deleted.")
+            Text("This will stop every encoding job in flight and halt the queue. Partial output files will be deleted.")
         }
         .alert("Start Encoding?", isPresented: $showStartConfirmation) {
             Button("Start Encoding") {
@@ -102,10 +102,34 @@ struct JobQueueView: View {
                     ForEach(activeJobs, id: \.config.id) { job in
                         JobRow(job: job)
                     }
-                    .onMove { from, to in
-                        if let fromIndex = from.first {
-                            viewModel.engine.queue.moveJob(fromIndex: fromIndex, toIndex: to)
+                    .onMove { source, destination in
+                        // `source`/`destination` are indices into `activeJobs`
+                        // (this section's filtered list), not into the full
+                        // `viewModel.engine.queue.jobs` array that
+                        // `moveJob(fromIndex:toIndex:)` operates on. Whenever a
+                        // finished job exists, those index spaces diverge and
+                        // handing the filtered indices straight to `moveJob`
+                        // reordered the wrong job.
+                        //
+                        // Reconcile by computing the drag's *desired relative
+                        // order* of just the active jobs, then rebuild the full
+                        // queue's ID order by walking the full array and
+                        // substituting that new order into the active jobs'
+                        // existing slots — finished jobs keep their exact
+                        // position, and `reorder(to:)` (keyed by job ID) applies
+                        // the result without any index-space translation.
+                        var reorderedActive = activeJobs
+                        reorderedActive.move(fromOffsets: source, toOffset: destination)
+
+                        let activeIDs = Set(activeJobs.map(\.config.id))
+                        var reorderedActiveIDs = reorderedActive.map(\.config.id).makeIterator()
+
+                        let newOrder = viewModel.engine.queue.jobs.map { job in
+                            activeIDs.contains(job.config.id)
+                                ? (reorderedActiveIDs.next() ?? job.config.id)
+                                : job.config.id
                         }
+                        viewModel.engine.queue.reorder(to: newOrder)
                     }
                 }
             }
@@ -171,9 +195,13 @@ struct JobQueueView: View {
 
                 let total = viewModel.engine.queue.totalCount
                 let completed = viewModel.engine.queue.completedCount
-                let currentProgress = viewModel.activeJobState?.progress ?? 0
+                // Sum of every in-flight job's fraction, not just one job's
+                // (Issue #286). With the default concurrency of 1 there is
+                // exactly one term and this is the previous expression.
+                let currentProgress = viewModel.activeJobStates
+                    .reduce(0.0) { $0 + $1.progress }
                 let overallProgress = total > 0
-                    ? (Double(completed) + currentProgress) / Double(total)
+                    ? min(1.0, (Double(completed) + currentProgress) / Double(total))
                     : 0
 
                 ProgressView(value: overallProgress)
@@ -189,7 +217,10 @@ struct JobQueueView: View {
     private var queueControls: some View {
         if viewModel.isQueueRunning {
             // Pause/Resume
-            if viewModel.activeJobState?.status == .paused {
+            // Pause/Resume and Cancel are queue-wide: they act on every
+            // job in flight, not just one (Issue #286). At the default
+            // concurrency of 1 that is a single job, as before.
+            if viewModel.activeJobStates.contains(where: { $0.status == .paused }) {
                 Button("Resume", systemImage: "play.fill") {
                     viewModel.resumeCurrentJob()
                 }
@@ -198,14 +229,14 @@ struct JobQueueView: View {
                 Button("Pause", systemImage: "pause.fill") {
                     viewModel.pauseCurrentJob()
                 }
-                .help("Pause current encoding")
+                .help("Pause every encoding job in flight")
             }
 
             // Cancel
             Button("Cancel", systemImage: "stop.fill") {
                 showCancelConfirmation = true
             }
-            .help("Cancel current encoding")
+            .help("Cancel every encoding job in flight and stop the queue")
         } else {
             // Start Queue
             Button("Start Queue", systemImage: "play.fill") {
@@ -343,6 +374,12 @@ struct JobRow: View {
                 }
             }
         }
+        // Drag the finished output straight to Finder / Mail / another app
+        // (Issue #285). `DraggableFileView`'s `.draggableFile` modifier was a
+        // complete drag-source component with zero callers; wiring it here on
+        // completed rows makes drag-out real. `nil` for any non-completed job,
+        // so only a genuinely-produced output file is draggable.
+        .draggableFile(job.status == .completed ? job.config.outputURL : nil)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(job.config.inputURL.lastPathComponent): \(job.summaryString)")
     }

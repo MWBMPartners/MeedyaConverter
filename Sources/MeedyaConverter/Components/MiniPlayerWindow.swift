@@ -14,7 +14,8 @@
 // Features:
 //   - NSPanel configured as a floating, utility-style window.
 //   - Compact layout (~300x120): file name, progress bar, speed, ETA.
-//   - Automatically appears when the main window is minimised.
+//   - Shown/hidden from the toolbar; auto-show on window minimise is not yet
+//     implemented (#280).
 //   - Click to restore the main window.
 //   - Show / hide / toggle API for programmatic control.
 //   - @Observable for SwiftUI reactivity.
@@ -129,6 +130,13 @@ final class MiniPlayerController {
         if isVisible {
             updateContent()
         }
+    }
+
+    /// Resets the panel to its idle "No active encoding" state (Issue #280).
+    /// Called when the queue finishes or is cancelled so the panel does not
+    /// keep showing the last job's stale progress.
+    func resetToIdle() {
+        updateProgress(fileName: "", progress: 0, speed: "", eta: "")
     }
 
     /// Restores the main application window and hides the mini player.

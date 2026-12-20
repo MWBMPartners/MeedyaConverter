@@ -61,13 +61,16 @@ public struct EncodingJobConfig: Identifiable, Codable, Sendable {
     /// The encoding profile to use.
     public var profile: EncodingProfile
 
-    /// Optional: specific video stream index to encode (nil = default).
+    /// Optional: the video stream to encode, by its whole-file number (the
+    /// `#N` the probe shows). Nil = every video stream.
     public var videoStreamIndex: Int?
 
-    /// Optional: specific audio stream index to encode (nil = default).
+    /// Optional: the audio stream to encode, by its whole-file number.
+    /// Nil = every audio stream.
     public var audioStreamIndex: Int?
 
-    /// Optional: specific subtitle stream index (nil = default).
+    /// Optional: the subtitle stream to pass through, by its whole-file
+    /// number. Nil = every subtitle stream.
     public var subtitleStreamIndex: Int?
 
     /// Whether to map all streams from source.
@@ -76,7 +79,9 @@ public struct EncodingJobConfig: Identifiable, Codable, Sendable {
     /// Additional metadata to embed in the output.
     public var outputMetadata: [String: String]
 
-    /// Per-stream metadata overrides.
+    /// Low-level per-stream metadata keyed by an OUTPUT stream specifier
+    /// (`"s:a:0"` = first audio stream of the output), written verbatim.
+    /// Changes to a SOURCE stream belong in `sourceStreamEdits` (#530).
     public var streamMetadata: [String: [String: String]]
 
     /// Custom video filter chain (overrides profile if set).
@@ -127,6 +132,62 @@ public struct EncodingJobConfig: Identifiable, Codable, Sendable {
     /// Priority for queue ordering (higher = processed first).
     public var priority: Int
 
+    /// Estimated source-media duration in seconds, used by the queue optimiser's
+    /// duration-based strategies (shortest/longest/estimated-time first).
+    ///
+    /// A genuine stored field, populated at enqueue from the probed source. It
+    /// used to be a computed property that smuggled a `__duration:<value>`
+    /// token into `extraArguments`; since `FFmpegArgumentBuilder` appends
+    /// `extraArguments` verbatim to the ffmpeg command line, populating it that
+    /// way would have passed `__duration:123` to ffmpeg as a bogus argument.
+    /// `nil` = unknown (duration strategies sort such jobs to the end).
+    public var estimatedSourceDuration: TimeInterval? = nil
+
+    /// An optional external FFmetadata chapters file to embed into the output
+    /// (Issue #288). Populated at enqueue from scene-detected chapters
+    /// (SceneDetectorView → AppViewModel.pendingChaptersFile). Threaded to the
+    /// argument builder in `buildArguments()`. `nil` = keep the source's
+    /// chapters. A post-construction default (like `estimatedSourceDuration`),
+    /// so it is optional in Codable and needs no init change.
+    public var externalChaptersFile: URL? = nil
+
+    /// The source file's streams, from probing (#530). Lets the argument
+    /// builder write an explicit output stream plan and place every
+    /// per-stream setting on the right output track. The app fills it from
+    /// the imported file; `EncodingEngine.encode` replaces it with a fresh
+    /// probe of the source just before running. A post-construction default
+    /// (like `estimatedSourceDuration`), so it is optional in Codable and
+    /// jobs saved before it existed still load.
+    public var sourceStreams: [MediaStream]?
+
+    /// Changes made in the stream editor, keyed by the source stream's
+    /// whole-file number (#530). Placed on the output stream each source
+    /// stream becomes; needs `sourceStreams`. `nil` means none.
+    ///
+    /// Optional ON PURPOSE: this type's `Codable` is synthesised, and a
+    /// synthesised decoder REQUIRES every non-optional stored property's key,
+    /// default value or not. An optional is decoded "if present", so jobs
+    /// saved — or batch files written — before this field existed still load.
+    public var sourceStreamEdits: [Int: SourceStreamEdit]?
+
+    /// Copies of the source's attached pictures (cover art), keyed by source
+    /// stream number, made by `EncodingEngine.encode` in its temporary
+    /// folder just before it builds the command — so a Matroska output can
+    /// keep each picture as an attachment (see `AttachedPictures`). Not
+    /// something to fill in by hand; `nil` means none. `EncodingEngine
+    /// .encode` always REPLACES it with the copies it has just made, so a
+    /// value saved with a job is never used. Optional for the same reason as
+    /// `sourceStreamEdits`.
+    public var attachedPictureFiles: [Int: URL]?
+
+    /// Whether this job's output puts its tracks in the language policy's
+    /// stored order, overriding the profile's own setting
+    /// (`EncodingProfile.orderTracksCanonically`) for this one job: `false`
+    /// keeps the source's order (the command-line tool's
+    /// `--keep-track-order`), `true` orders them, `nil` — the default, and
+    /// what jobs saved before this existed decode as — follows the profile.
+    public var orderTracksCanonically: Bool?
+
     public init(
         id: UUID = UUID(),
         inputURL: URL,
@@ -162,6 +223,13 @@ public struct EncodingJobConfig: Identifiable, Codable, Sendable {
 
     /// Convert this job config into FFmpeg arguments using the profile.
     public func buildArguments() -> [String] {
+        configuredBuilder().build()
+    }
+
+    /// The argument builder with every setting of this job applied — shared
+    /// by `buildArguments()` and the stream checks below, so what is checked
+    /// is exactly what is built.
+    private func configuredBuilder() -> FFmpegArgumentBuilder {
         var builder = profile.toArgumentBuilder(inputURL: inputURL, outputURL: outputURL)
 
         // Apply stream selection overrides
@@ -178,9 +246,24 @@ public struct EncodingJobConfig: Identifiable, Codable, Sendable {
         // SubtitleTonemapPipeline result.
         builder.subtitleStreamActions = subtitleStreamActions
 
+        // The source's streams and the stream editor's changes (#530): with
+        // these the builder writes an explicit output stream plan and places
+        // every per-stream setting on the output track it belongs to.
+        builder.sourceStreams = sourceStreams
+        builder.sourceStreamEdits = sourceStreamEdits ?? [:]
+        builder.attachedPictureFiles = attachedPictureFiles ?? [:]
+        // This job's own track-order choice, if it made one; otherwise the
+        // profile's (already applied by `toArgumentBuilder`).
+        if let orderTracksCanonically {
+            builder.orderTracksCanonically = orderTracksCanonically
+        }
+
         // Apply metadata
         builder.metadata = outputMetadata
         builder.streamMetadata = streamMetadata
+
+        // External chapters to embed (Issue #288)
+        builder.externalChaptersFile = externalChaptersFile
 
         // Apply filter overrides
         if let vf = videoFilterChain {
@@ -209,7 +292,36 @@ public struct EncodingJobConfig: Identifiable, Codable, Sendable {
             builder.extraArguments.append(contentsOf: builder.buildPQPreservationArguments())
         }
 
-        return builder.build()
+        return builder
+    }
+
+    /// Stream choices and per-stream settings this job could NOT apply, in
+    /// plain English (#530). `EncodingEngine.encode` refuses to run a job
+    /// while this is non-empty, rather than let ffmpeg edit or choose the
+    /// wrong track. Uses the same builder set-up as `buildArguments()`.
+    public func streamSelectionProblems() -> [String] {
+        configuredBuilder().streamSelectionProblems()
+    }
+
+    /// Per-stream settings aimed at streams that are not in this output (or
+    /// not of the right type) — skipped, and worth telling the user about.
+    public func skippedStreamSettings() -> [String] {
+        configuredBuilder().skippedStreamSettings()
+    }
+
+    /// What this job's output will keep differently from the source, and
+    /// why, in plain English (see `FFmpegArgumentBuilder.trackWritingNotes()`).
+    /// `EncodingEngine.encode` publishes each on `jobNotices`.
+    public func trackWritingNotes() -> [String] {
+        configuredBuilder().trackWritingNotes()
+    }
+
+    /// The attached pictures (cover art) this job's output can only keep as
+    /// attachments — a Matroska output — with the file extension each copy
+    /// should have. `EncodingEngine.encode` copies them out of the source
+    /// into `attachedPictureFiles` before building the command.
+    public func attachedPicturesNeedingCopies() -> [(streamIndex: Int, fileExtension: String)] {
+        configuredBuilder().attachedPicturesNeedingCopies()
     }
 }
 
@@ -246,6 +358,11 @@ public final class EncodingJobState: ObservableObject, @unchecked Sendable {
     /// the UI binds to directly. `nil` until the first progress tick with
     /// a known `currentTime` arrives.
     public var lastKnownInputDuration: TimeInterval?
+
+    /// The progress fraction at which the last crash-safe checkpoint was
+    /// written (Issue #468). Not `@Published` — it is throttle state for the
+    /// queue runner's periodic checkpointing, not UI state.
+    public var lastCheckpointFraction: Double = 0
 
     /// Error message if the job failed.
     @Published public var errorMessage: String?
@@ -299,11 +416,17 @@ public final class EncodingJobState: ObservableObject, @unchecked Sendable {
 
 // MARK: - EncodingQueue
 
-/// Manages a queue of encoding jobs for sequential processing.
+/// Manages a queue of encoding jobs.
 ///
-/// Jobs are processed one at a time in priority order (highest first),
-/// then by creation time (oldest first). The queue provides add, remove,
-/// reorder, and cancel operations.
+/// Jobs are handed out in priority order (highest first), then by creation
+/// time (oldest first). The queue provides add, remove, reorder, and cancel
+/// operations.
+///
+/// How many jobs run at once is the *consumer's* decision, not the queue's:
+/// `AppViewModel.startQueue()` runs a bounded-concurrency runner whose width
+/// defaults to 1, which reproduces the strictly sequential behaviour this
+/// queue was originally written for. `claimNextPendingJob()` is the
+/// atomic take-and-mark that makes a width above 1 safe (Issue #286).
 public final class EncodingQueue: ObservableObject, @unchecked Sendable {
 
     // MARK: - Properties
@@ -311,7 +434,18 @@ public final class EncodingQueue: ObservableObject, @unchecked Sendable {
     /// All jobs in the queue (in display order).
     @Published public private(set) var jobs: [EncodingJobState] = []
 
-    /// The currently encoding job, if any.
+    /// One representative job that is currently encoding, if any.
+    ///
+    /// A single optional, so it cannot describe more than one job. Since
+    /// Issue #286 the runner maintains it as the *first* job still in
+    /// flight — re-pointed at another running job as jobs finish, and
+    /// cleared only when nothing is left encoding. With the default
+    /// concurrency of 1 that is simply "the job being encoded".
+    ///
+    /// Consumers that must account for every in-flight job (rather than
+    /// show one) should use `activeJobsSnapshot()` instead. The AppleScript
+    /// `queueStatus` contract deliberately still reports this single
+    /// representative job.
     @Published public var currentJob: EncodingJobState?
 
     /// Whether the queue is currently processing jobs.
@@ -418,10 +552,46 @@ public final class EncodingQueue: ObservableObject, @unchecked Sendable {
     }
 
     /// Get the next queued job to process.
+    ///
+    /// Purely a read — the caller is responsible for marking the returned
+    /// job `.encoding`. Safe only while exactly one consumer is pulling
+    /// from the queue; a bounded-concurrency runner filling several slots
+    /// must use `claimNextPendingJob()` instead so the same job cannot be
+    /// handed out twice.
     public func nextPendingJob() -> EncodingJobState? {
         lock.lock()
         defer { lock.unlock() }
         return jobs.first { $0.status == .queued }
+    }
+
+    /// Atomically take the next `.queued` job and mark it `.encoding`
+    /// (Issue #286).
+    ///
+    /// The find-and-mark happens under `lock` as one step, so two callers
+    /// topping up concurrent encoding slots can never be handed the same
+    /// job: the first claim flips the status, and the second sees it as no
+    /// longer `.queued`.
+    ///
+    /// - Returns: The claimed job, already marked `.encoding`, or `nil`
+    ///   when nothing is queued.
+    public func claimNextPendingJob() -> EncodingJobState? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let job = jobs.first(where: { $0.status == .queued }) else { return nil }
+        job.status = .encoding
+        return job
+    }
+
+    /// A lock-protected snapshot of the jobs currently in flight — those
+    /// `.encoding` or `.paused` (Issue #286).
+    ///
+    /// Mirrors `jobsSnapshot()` above: existing UI call sites read `jobs`
+    /// directly (safe because they are all `@MainActor`), while off-main
+    /// readers need one that genuinely takes `lock`.
+    public func activeJobsSnapshot() -> [EncodingJobState] {
+        lock.lock()
+        defer { lock.unlock() }
+        return jobs.filter { $0.status == .encoding || $0.status == .paused }
     }
 
     /// Clear completed, failed, and cancelled jobs from the queue.

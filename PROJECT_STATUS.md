@@ -2,7 +2,7 @@
 
 # MeedyaConverter -- Project Status
 
-> **Last Updated:** 2026-08-04
+> **Last Updated:** 2026-09-02
 >
 > Copyright © 2026 MWBM Partners Ltd. All rights reserved.
 
@@ -18,6 +18,81 @@
 | **Current Phase** | Phase 16 -- Polish and Distribution (ongoing); GA release engineering |
 | **Next Target** | Cut `v0.1.0-rc.4` for a short soak, then tag `v0.1.0` GA -- Direct distribution only (signed + notarised + stapled `.app` in a `.dmg`, plus a signed/notarised CLI tarball, via GitHub Releases). App Store Lite is explicitly deferred (#392) |
 | **Active Work** | rc.4 soak validation and GA tag prep. Full 19-phase roadmap (Phases 10-18: optical disc, Windows/Linux, image conversion, etc.) continues post-GA per [Project_Plan.md](Project_Plan.md) -- v0.1.0 GA is a release milestone, not "everything in the plan is done" |
+
+---
+
+## Recent milestones (2026-09-01 to 2026-09-02 -- `wip/alpha-consolidation`, continued)
+
+- **CI restored on the working branch (#496)** -- `build.yml` only triggered
+  on push/PR to `main`/`beta`/`alpha`. Because all work happens on the
+  long-lived `wip/**` branch rather than stacked PRs, the moment a PR
+  merged that branch lost every trigger: six commits accumulated with no
+  build and no test run. `'wip/**'` added to the push branch list.
+- **Documentation reconciliation (#497)** -- `docs/api/meedya-http-api.yaml`
+  and its Swagger UI banner stopped describing the (now real) HTTP API as
+  "fabricated"; `meedya-convert serve` documented in the CLI OpenAPI spec
+  and in-app help; `docs/Architecture.md`, `FEATURES.md`, and this file's
+  dead-code tables corrected against the source tree in both directions;
+  two false network-capability claims removed from `docs/Home.md` and
+  `docs/FAQ.md`; README's "landing next" framing corrected to say the PR
+  #472 feature set already shipped in `v0.1.0-alpha.3`.
+- **Metadata search honesty + MusicBrainz Nov 30 verification (#493)** --
+  `SuiteCoreMetadataAdapter.searchViaInline` now throws
+  `SuiteCoreBridgeError.notImplemented(_:)` instead of returning a
+  fabricated empty result; the reported Nov 30 2026 MusicBrainz Solr 10
+  changes (SEARCH-444/642/666/752/764) were fetched and verified
+  first-hand against every MusicBrainz call in the codebase and require
+  no migration.
+- **DR-0001 decided (#494)** -- `docs/decisions/0001-gpl-disc-tools.md`
+  records bundling `cdrdao` / `ddrescue` / `wodim` in the Direct `.dmg`
+  only, under GPLv2 §2 / GPLv3 §5 "mere aggregation" (licence texts + a
+  written source offer, never linked into `ConverterEngine`). The App
+  Store exclusion is a sandbox-entitlement fact -- no raw optical-device
+  entitlement exists -- not a licensing choice, which narrows #494 to "how
+  do we obtain the tools" for the Direct build.
+- **Four reachable screens made to actually do their job (#322, #288,
+  #451, #331)** -- Concatenation's Start action now runs a real FFmpeg
+  encode via `VideoConcatenator.buildDemuxerConcatArguments` (the
+  crossfade/re-encode path stays visibly disabled -- still no caller);
+  Scene Detection now runs ffmpeg and parses real scene timestamps
+  ("Apply to Job" stays disabled, because `EncodingJobConfig` still has
+  nowhere to put chapters); `ScriptingBridge.probe(file:)` no longer
+  blocks a thread on a `DispatchSemaphore` for up to 60s (AppleScript
+  dispatch itself remains unreachable -- the `.sdef` has no `<cocoa>`
+  mappings, #302); toolbar commands and the shortcut editor now share one
+  binding table instead of two that could drift.
+- **Failure-path hooks, hardware kill switch, URL routing, menu bar, nav
+  shortcuts (#277, #475, #356, #281, #331)** -- post-encode hooks now fire
+  `runOnFailure` actions when a job fails, not only on success; "Prefer
+  hardware acceleration" is now applied at all seven of the app's
+  `EncodingJobConfig`-building enqueue paths via a new
+  `HardwareAccelerationPreference` (deliberately excluding the CLI and
+  HTTP API); `meedyaconverter://` URLs other than `profile` now route
+  through the previously-dead `URLSchemeHandler`; `MenuBarController` is
+  now constructed and tracks the Settings toggle live; five `navigate.*`
+  View-menu shortcuts (Cmd+1-5) now exist where none did before.
+- **Bounded-concurrency queue and A/B comparison (#286, #329)** -- the
+  queue runner is now a `TaskGroup`, width defaulted to 1 and
+  entitlement-gated (`.parallelEncoding` requires the `.plus` tier, so
+  `FreeGateProvider` clamps every unentitled install to 1). Three bugs
+  latent in the *sequential* code were fixed along the way: a single
+  shared `activeController` optional that could race `cancelCurrentJob`
+  even today (now a keyed per-job registry); per-instance statistics-store
+  locking that protects nothing across instances (now one serialising
+  `EncodingStatisticsRecorder` actor); and a `PostEncodeHookRunner` actor
+  that was reentrant despite its doc comment promising strict
+  serialisation (now enforced via a chained tail task). **Width > 1 has
+  never been run** -- `swift test` cannot execute in this environment and
+  CI cannot spawn a real multi-job FFmpeg encode, so concurrent execution
+  is unverified at runtime, which is why it ships opt-in and defaulted
+  off. `ComparisonLibraryView` now has a real capture -> persist -> compare
+  loop via the new `ComparisonLibraryManager`, replacing a permanently
+  empty screen with no writer for its entries.
+
+None of the above is in the released `v0.1.0-rc.3` build, and none of it is
+in the `v0.1.0-alpha.3` pre-release either -- every item here landed after
+that tag. See [CHANGELOG.md](CHANGELOG.md)'s `[Unreleased]` section for the
+full per-fix detail.
 
 ---
 
@@ -448,30 +523,38 @@ carried over from an earlier draft):
   document builders with no caller outside their own unit tests
 - **Thumbnail Sprites** -- `ThumbnailSpriteGenerator` is exercised only by
   a unit test; no UI or pipeline calls it
-- **Scene Detection** -- `SceneDetectorView.detectScenes()` builds FFmpeg
-  arguments via `SceneDetector.buildDetectionArguments` but never launches
-  FFmpeg; it logs "Scene detection requested... with N arguments" and
-  immediately clears the in-progress flag. No scene is ever actually
-  detected, despite the view being reachable from the Analysis Hub (#288)
+- **Scene Detection -- "Apply to Job" only** -- superseded in part: since
+  the working-branch fix above, `detectScenes()` runs ffmpeg for real and
+  populates `detectedScenes` with genuine timestamps. What remains
+  scaffolded is "Apply to Job": it stays permanently disabled because
+  `EncodingJobConfig` has nowhere to put chapters, so a detected scene
+  list still cannot flow into an encode (#288 stays open for that reason)
 - **AccurateRip verification / audio disc fidelity** -- `AudioCDReader`
   has zero instantiation call sites; `AccurateRipVerifier`'s API is only
   referenced from a doc comment in `SettingsView.swift`. Falls under the
   broader disc-ripping-is-orphaned finding below (#476)
-- **Colour space converter** -- `ColorSpaceConverter`/`ColourSpaceConverter`
-  are only called from `HDRPolicyEngine`, which itself has zero external
-  callers. The real, shipped HDR tone-mapping path runs through
-  `FFmpegArgumentBuilder.ToneMapAlgorithm` instead, a separate code path
-- **Multi-stream selector** -- `MultiStreamSelector` has no callers outside
-  its own file
-- **Encoding reports** -- `EncodingReport` has no callers outside its own
-  file (referenced only from a test)
+- **Colour space converter** -- `ColourSpaceConverter` and `HDRPolicyEngine`
+  were **deleted** from the source tree by the orphan sweep (`7f59196`).
+  `ColorSpaceConverter` (US spelling) survives with zero references outside
+  its own file, retained deliberately because its nested `ToneMapAlgorithm`
+  name-collides with the live `FFmpegArgumentBuilder.ToneMapAlgorithm`, which
+  is the real, shipped HDR tone-mapping path (#477)
+- **Multi-stream selector** -- `MultiStreamSelector` was **deleted**
+  (`7f59196`); it is no longer in the source tree (#477)
+- **Encoding reports** -- `EncodingReport` was **deleted** (`7f59196`); it is
+  no longer in the source tree (#477)
 - **Encoding pipelines** -- `PipelineEditorView`/`EncodingPipeline`/
   `PipelineExecutor`: the editor is presented from Output Settings with no
   `onSave` handler wired up, and `PipelineExecutor` (the generic multi-step
   runner) has zero callers anywhere in the app or engine
-- **Resumable jobs** -- no checkpoint writer; "resume" restarts at 0 (#468)
-- **REST API server mode** -- implemented and unit-tested, but has no
-  entry point; unreachable from the app or CLI (#355)
+- **Resumable jobs** -- superseded: the honest-minimal implementation shipped
+  in `444bde1` (checkpoint written on cancel/fail, view surfaced, "Resume"
+  relabelled "Re-queue"). True seek-resume remains future work (#468)
+- **REST API server mode** -- superseded: `meedya-convert serve` shipped in
+  `1773763` and starts the real `APIServer`, whose five routes all call the
+  real engine (`EncodingQueue.addJob`, `engine.probe`, `jobsSnapshot()`,
+  `profileStore.allProfiles()`). `APIServerView` is still orphaned — it has
+  no `NavigationItem` case — so the CLI is the only entry point (#355, #448)
 - **Profile share links** -- `ProfileSharing`'s share-link generation/
   consumption flow is unconsumable; not to be confused with plain JSON
   profile import via `profiles --import` / `--import`, which works, and
@@ -481,13 +564,17 @@ carried over from an earlier draft):
   "Landing in the next alpha build" above)
 - **3D / Stereoscopic** -- `Stereo3DConverter`/`Video3DConverter` have zero
   callers (#477)
-- **Media Metadata Lookup / Auto-Tagging** -- `AutoTagger` (automatic
-  lookup against external metadata databases) is orphaned; a separate
-  concern from the metadata tag editor, which now writes tags for real
-  (#467, see "Landing in the next alpha build" above) (#205)
-- **A/B Comparison** -- `ComparisonView` is orphaned (#329)
-- **AI Upscaling** -- `AIUpscaler` exists only as a comment reference
-  (#236, #477)
+- **Media Metadata Lookup / Auto-Tagging** -- dead in full, not partially.
+  `Sources/ConverterEngine/Metadata/` contains no `URLSession`, `URLRequest`
+  or `JSONDecoder` at all, so every provider client (MusicBrainz, TMDB, TVDB,
+  Discogs, FanArt, OpenSubtitles, OMDb) is a URL **builder** with no request
+  and no response parsing; `AutoTagger` has zero references outside its own
+  file; `MetadataEditorView` is orphaned; and `MetadataTagEditorView` offers
+  no lookup control of any kind. A separate concern from the metadata tag
+  *editor*, which now writes tags for real (#467) (#205, #493)
+- **AI Upscaling** -- `AIUpscaler` is named only in comments at
+  `FFmpegBackend.swift:52` and `FFmpegBackendFactory.swift:35`; it has no
+  call site (#236, #477)
 - **Forensic Watermarking** -- `ForensicWatermark` is orphaned (#477)
 - **DCP generator, VVC encoder, TrueHD-MP4 muxer, HLG→Dolby Vision (dup),
   surround upmixer, speech-to-text, audio fingerprinter, content
@@ -497,6 +584,18 @@ carried over from an earlier draft):
   executor and no source-file flow (#473)
 - **Optical disc ripping & authoring** -- disc readers/authors are
   orphaned; disc **burning** is real and unaffected by this (#476)
+  - **Content-based disc identification — slice 1 implemented on branch (#502).**
+    A pure, offline ranking engine (`ConverterEngine/Disc/DiscIdentification.swift`
+    — `DiscSignals`, `DiscIdentifier.rank/buildQuery`) works out what a disc most
+    likely is from its own content (running time, title text, year) and ranks
+    candidate matches, reusing the existing `MetadataResult`/`MetadataSearchQuery`
+    types. Inspired by the MIT MakeMKV Claude skill `threadgill-dev/dvd-autorip-skill`.
+    It touches **no** network, hardware, or decryption. **Still to do (later
+    slices):** provider adapters that fetch real candidates (a MusicBrainz disc
+    lookup for audio CDs; the keyed video providers, #205), wiring to the orphaned
+    readers (#476) and a subtitle-text pipeline, `AutoTagger` consumption, and UI.
+    **MakeMKV / any decryption stays deferred** pending an explicit legal decision
+    (it unlocks protected discs, which our imaging path deliberately refuses).
 
 ---
 

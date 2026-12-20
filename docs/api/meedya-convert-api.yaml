@@ -70,6 +70,33 @@
 #     --ladder-file.
 # See the "Known CLI quirks" section and each path's parameter
 # descriptions below for the corrected per-flag detail.
+#
+# Updated: 2026-09-02 — spot-checked every path's parameters against the
+# current `@Option`/`@Flag` declarations in Sources/meedya-convert/Commands/
+# and the enums under components/schemas against their ConverterEngine
+# sources; `/serve` (added 2026-09-01, #497) confirmed still accurate.
+# Two drifts found and fixed:
+#   - `info.description` still said "six subcommands" — stale since #497
+#     added `/serve` as a seventh path in this same document without
+#     updating this count. Corrected to seven.
+#   - The `/validate` path's `--profile` parameter description still said
+#     it "searches EncodingProfile.builtInProfiles only, not user-saved
+#     profiles" — stale since #489 (noted correctly in the changelog above,
+#     just not carried into that parameter's own description).
+#     `ValidateCommand.validateNamedProfile` resolves built-ins first, then
+#     `EncodingProfileStore().profile(named:)`, same as `--profile-file`'s
+#     siblings; corrected to match.
+#
+# Updated: 2026-09-25 (#506 commit 9/9, documentation) — `info.description`
+# still said "seven subcommands: encode, probe, profiles, batch, manifest,
+# validate, and serve", stale since two more top-level subcommands were
+# registered in `MeedyaConvert.swift` without this count being revisited:
+# `disc` (added earlier, already documented below as `/disc-drives`,
+# `/disc-toc`, `/disc-identify`, `/disc-image`) and `settings` (#506 commit 7,
+# documented below as `/settings-export`/`/settings-import`). Corrected to
+# nine, with a note on why `disc` and `settings` — both parent commands with
+# their own sub-subcommands — appear as several separate paths rather than
+# one each.
 # ============================================================================
 
 openapi: 3.1.0
@@ -80,9 +107,16 @@ info:
     Command-line interface for MeedyaConverter media conversion toolkit.
 
     `meedya-convert` is a headless CLI tool built with Swift Argument Parser.
-    It provides six subcommands: encode, probe, profiles, batch, manifest,
-    and validate. Designed for CI/CD pipelines, batch processing, shell
-    scripting, and remote encoding over SSH.
+    It provides nine subcommands: encode, probe, profiles, batch, manifest,
+    validate, serve, disc, and settings. Designed for CI/CD pipelines, batch
+    processing, shell scripting, and remote encoding over SSH.
+
+    `disc` and `settings` are each a PARENT command with their own
+    sub-subcommands (`disc drives`/`toc`/`identify`/`image`; `settings
+    export`/`import`) — OpenAPI has no way to nest a path under another path,
+    so each of those sub-subcommands is documented below as its own
+    top-level path (`/disc-drives`, `/settings-export`, and so on) rather
+    than as one `/disc` or `/settings` entry.
 
     **Root command:**
     ```
@@ -464,21 +498,30 @@ paths:
         - name: --video-stream
           in: query
           required: false
-          description: Index of the video stream to encode (default is the first video stream).
+          description: >-
+            The video stream to encode, by the number `meedya-convert probe` shows for it
+            (its position in the whole file, counting every stream). Default is every video
+            stream. A number that is not a video stream of the file is refused (exit code 2).
           schema:
             type: integer
 
         - name: --audio-stream
           in: query
           required: false
-          description: Index of the audio stream to encode (default is the first audio stream).
+          description: >-
+            The audio stream to encode, by the number `meedya-convert probe` shows for it
+            (its position in the whole file). Default is every audio stream. A number that is
+            not an audio stream of the file is refused (exit code 2).
           schema:
             type: integer
 
         - name: --subtitle-stream
           in: query
           required: false
-          description: Index of the subtitle stream to include in the output.
+          description: >-
+            The subtitle stream to include, by the number `meedya-convert probe` shows for it
+            (its position in the whole file). A number that is not a subtitle stream of the
+            file is refused (exit code 2).
           schema:
             type: integer
 
@@ -486,6 +529,19 @@ paths:
           in: query
           required: false
           description: Map all streams from the source file to the output.
+          schema:
+            type: boolean
+            default: false
+
+        - name: --keep-track-order
+          in: query
+          required: false
+          description: >-
+            Keep each kind of track in the source's order. By default every output (including
+            the "Remux to MKV" and "Remux to MP4" profiles) puts its tracks in the shared language
+            policy's standard order: video, audio, subtitles; within each, the original language
+            first, then main tracks before description and commentary, then by language code.
+            Cover art always goes after the real tracks.
           schema:
             type: boolean
             default: false
@@ -1050,7 +1106,7 @@ paths:
         - name: --profile
           in: query
           required: false
-          description: Validate a named built-in encoding profile (searches `EncodingProfile.builtInProfiles` only, not user-saved profiles).
+          description: "Validate a named encoding profile. As of #489, resolved case-insensitively against `EncodingProfile.builtInProfiles` FIRST, then `EncodingProfileStore().profile(named:)` — the same order `encode --profile` and `profiles --show` use — so a profile imported via `profiles --import` is found here too. Previously (pre-#489) this searched `EncodingProfile.builtInProfiles` only."
           schema:
             type: string
 
@@ -1100,6 +1156,470 @@ paths:
                 $ref: '#/components/schemas/ValidationResult'
         "422":
           description: "Exit 6 — Validation failed (errors found, or warnings with --strict)."
+
+  /serve:
+    post:
+      operationId: serve
+      summary: Run the REST API server for headless/remote encoding control.
+      description: |
+        Starts `APIServer` and blocks, exposing the HTTP API documented in
+        `meedya-http-api.yaml` on the given port, backed by a real
+        `EncodingEngine`. Implemented by `Sources/meedya-convert/Commands/ServeCommand.swift`
+        and registered in the command tree at
+        `Sources/meedya-convert/MeedyaConvert.swift`.
+
+        **Usage:**
+        ```
+        meedya-convert serve [--port <n>] [--api-key <key>]
+        ```
+
+        **Authentication is mandatory.** `APIServer`'s bearer token is a
+        required, non-optional initialiser argument — there is no
+        unauthenticated mode. Every request must carry
+        `Authorization: Bearer <api-key>`. If `--api-key` is omitted, a random
+        one-time key is generated and printed **to stderr** at startup; it is
+        never shown again, and the server cannot be reached without it.
+
+        **Binding:** the listener accepts on all interfaces. `APIServer` has no
+        host-binding option, so there is no way to restrict it to loopback from
+        the CLI. Do not expose the port to an untrusted network.
+
+        **Known limitation, surfaced honestly:** `POST /encode` enqueues jobs
+        onto the real encoding queue but does **not** start the queue runner,
+        and `serve` does not start one either — so encoding will not begin until
+        something else drives the queue. This mirrors the desktop app's
+        "Add to Queue" without "Start Queue".
+
+        **Lifetime:** `APIServer.start()` binds the listener and returns
+        immediately; connections are serviced on the server's own dispatch
+        queue. The command then sleeps indefinitely to keep the process alive
+        and exits on SIGINT (Ctrl+C). There is no graceful-shutdown signal
+        handler, so `APIServer.stop()` is never called.
+
+        **Exit codes:** does not return under normal operation. 1 if the
+        listener fails to bind (for example, the port is already in use);
+        2 for an invalid `--port` or an empty `--api-key`; 130 on Ctrl+C.
+      tags:
+        - Server
+      parameters:
+        - name: --port
+          in: query
+          required: false
+          description: "TCP port to listen on. Validated to be within 1-65535; anything else is a usage error (exit 2)."
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 65535
+            default: 8484
+
+        - name: --api-key
+          in: query
+          required: false
+          description: "Bearer token clients must send as `Authorization: Bearer <key>`. Must not be empty or whitespace-only (exit 2). If omitted, a random UUID key is generated and printed once to stderr."
+          schema:
+            type: string
+
+      responses:
+        "200":
+          description: "Server started. The process blocks until interrupted; the HTTP surface it exposes is documented in `meedya-http-api.yaml`."
+        "400":
+          description: "Exit 2 — invalid `--port` (outside 1-65535) or an empty `--api-key`."
+        "500":
+          description: "Exit 1 — the API server failed to start (for example, the port is already in use)."
+
+  /disc-drives:
+    get:
+      operationId: discDrives
+      summary: List optical drives cdrdao can see.
+      description: |
+        `meedya-convert disc drives [--format text|json]`. Lists the optical
+        drives via `cdrdao scanbus`. Direct distribution only — the App Store
+        sandbox has no raw-device access.
+      tags:
+        - Disc
+      parameters:
+        - name: --format
+          in: query
+          required: false
+          description: "Output format: text (default) or json."
+          schema: { type: string, enum: [text, json], default: text }
+      responses:
+        "200": { description: "Drives listed." }
+
+  /disc-toc:
+    get:
+      operationId: discToc
+      summary: Read and print a disc's table of contents.
+      description: |
+        `meedya-convert disc toc --device <dev> [--driver <d>] [--fast]
+        [--format text|json] [-o <path>]`. Reads the TOC via cdrdao and parses
+        it (tracks, ISRC, CD-Text, sessions, pre-gaps). Direct distribution only.
+      tags:
+        - Disc
+      parameters:
+        - name: --device
+          in: query
+          required: true
+          description: "cdrdao --device string (e.g. /dev/sr0)."
+          schema: { type: string }
+        - name: --driver
+          in: query
+          required: false
+          description: "cdrdao --driver value (e.g. generic-mmc); omit to autodetect."
+          schema: { type: string }
+        - name: --fast
+          in: query
+          required: false
+          description: "Use --fast-toc (skips the deep ISRC/pregap scan)."
+          schema: { type: boolean, default: false }
+        - name: --output
+          in: query
+          required: false
+          description: "Where to write the .toc (default: a temp file, deleted after parse). Short: -o."
+          schema: { type: string }
+        - name: --format
+          in: query
+          required: false
+          schema: { type: string, enum: [text, json], default: text }
+      responses:
+        "200": { description: "TOC read and printed." }
+        "404": { description: "Exit 3 — no disc / device unreadable." }
+
+  /disc-identify:
+    post:
+      operationId: discIdentify
+      summary: Identify a music disc, and optionally contribute it to MeedyaDB.
+      description: |
+        `meedya-convert disc identify (--device <dev> | --toc <file>)
+        [--driver <d>] [--fast] [--offline] [--submit --meedyadb-url <url>]
+        [--submission anonymous|full] [--label <text>] [--format text|json]`.
+
+        Works out the disc's own identifiers from its table of contents — the
+        MusicBrainz-compatible ID for the music portion, and a second ID
+        covering the whole physical disc, which is designed to differ from
+        the first on an Enhanced CD. Reading a disc from a drive currently
+        only reads its first (music) session, so that second ID does not
+        appear yet for a disc identified this way — the music ID is unaffected,
+        since it never needed the second session anyway. No session table can
+        be read from a `.toc` file today either: a hand-built `.toc` that
+        lists the data track after the music produces only an ESTIMATED
+        whole-disc ID, not one read from a real second session. Then asks
+        MusicBrainz which release it is. The request always names the disc's
+        own computed Disc ID, so a disc MusicBrainz recognises comes back as
+        an EXACT match (`matchKind: exact` in `--format json`; the text output
+        says "Identified as ..."). When it does not, MusicBrainz falls back to
+        its own fuzzy, track-length-only guess across its whole database
+        (`matchKind: fuzzy`; the text output says "Closest match: ..." and
+        calls it a best guess) — that guess's releases are NOT contributed to
+        MeedyaDB even with `--submit`, only the disc's own measured Disc ID
+        and TOC fingerprint are, because MeedyaDB has no notion of confidence
+        and would otherwise store a guess as settled fact. `matchKind: none`
+        means MusicBrainz had nothing to say at all, not even a guess.
+
+        `--format json`'s `identified` field is `true` ONLY when `matchKind`
+        is `exact` — never for a `fuzzy` guess or `none` (fallback review
+        round 2, finding 4). It is the one-bit shortcut for "safe to treat as
+        fact"; read `matchKind` itself for the full three-way answer. A
+        script that used to key on `identified` alone was, before this fix,
+        filing a fuzzy guess as settled fact.
+
+        Reads either a disc in a drive (`--device`, via cdrdao, Direct
+        distribution only) or a `.toc` file saved earlier (`--toc`), which
+        needs no drive and no special permissions. Exactly one of the two.
+
+        Partial failures do not abandon the run: if MusicBrainz cannot be
+        reached, the locally computed identifiers are still reported, and
+        still contributed when asked. A disc MusicBrainz has never seen is a
+        normal result, not an error, and does not affect the exit code.
+
+        Privacy: contributing is opt-in on every run (`--submit`) rather than
+        a stored setting. `--submission anonymous` (the default) sends only
+        identifiers, the TOC fingerprint and structural facts — never the
+        disc label, file paths or any user detail. The MeedyaDB API key is
+        read from the `MEEDYADB_API_KEY` environment variable and is never
+        accepted as an argument, because arguments are visible to other users
+        on the machine. `--offline` contacts nothing at all.
+      tags:
+        - Disc
+      parameters:
+        - name: --device
+          in: query
+          required: false
+          description: "cdrdao --device string (e.g. /dev/sr0). Mutually exclusive with --toc."
+          schema: { type: string }
+        - name: --toc
+          in: query
+          required: false
+          description: "A .toc file read earlier, instead of a disc. Mutually exclusive with --device."
+          schema: { type: string }
+        - name: --driver
+          in: query
+          required: false
+          description: "cdrdao --driver value; only used with --device."
+          schema: { type: string }
+        - name: --fast
+          in: query
+          required: false
+          description: "Use --fast-toc when reading the disc."
+          schema: { type: boolean, default: false }
+        - name: --offline
+          in: query
+          required: false
+          description: "Work out the identifiers only; contact nothing and send nothing."
+          schema: { type: boolean, default: false }
+        - name: --submit
+          in: query
+          required: false
+          description: "Contribute the result to MeedyaDB. Never happens unless asked. Cannot be combined with --offline."
+          schema: { type: boolean, default: false }
+        - name: --meedyadb-url
+          in: query
+          required: false
+          description: "MeedyaDB base URL. The API key comes from the MEEDYADB_API_KEY environment variable."
+          schema: { type: string }
+        - name: --submission
+          in: query
+          required: false
+          description: "What to send: anonymous (default) or full. full additionally sends --label."
+          schema: { type: string, enum: [anonymous, full], default: anonymous }
+        - name: --label
+          in: query
+          required: false
+          description: "What is printed on the disc. Only ever sent with --submission full."
+          schema: { type: string }
+        - name: --format
+          in: query
+          required: false
+          schema: { type: string, enum: [text, json], default: text }
+      responses:
+        "200":
+          description: |
+            Exit 0 — the disc was identified, or honestly reported as not
+            recognised. When --submit was used, the contribution succeeded.
+        "400":
+          description: |
+            Exit 2 — neither or both of --device/--toc; --offline with
+            --submit or --meedyadb-url; --submission full without --submit;
+            or --submit without a MeedyaDB URL and MEEDYADB_API_KEY.
+        "404":
+          description: "Exit 3 — no disc, device unreadable, or the .toc file is missing."
+        "422":
+          description: "Exit 6 — the .toc file could not be parsed."
+        "500":
+          description: |
+            Exit 1 — --submit was used and nothing reached MeedyaDB, whether
+            the send failed or there was nothing worth sending.
+
+  /disc-image:
+    post:
+      operationId: discImage
+      summary: Image a physical Audio CD into a verified BIN/CUE pair.
+      description: |
+        `meedya-convert disc image --device <dev> -o <base> [--image-format bin]
+        [--driver <d>] [--speed <n>] [--paranoia 0-3] [--subchannel]
+        [--skip-verify] [--overwrite]`. Reads a Red Book Audio CD via cdrdao and
+        writes <base>.bin + <base>.cue, verified (byte-count + SHA-256).
+
+        Scope: Red Book Audio CDs only — a disc with a data session is refused
+        (exit 2) pointing at the mixed-mode phases (#108/#135). DRM: protected
+        content is never circumvented; a disc whose copy would be non-functional
+        because of DRM is detected and declined (exit 6) rather than imaged
+        broken. Direct distribution only. Requires cdrdao on PATH until the
+        Direct build bundles it (DR-0001).
+      tags:
+        - Disc
+      parameters:
+        - name: --device
+          in: query
+          required: true
+          schema: { type: string }
+        - name: --output
+          in: query
+          required: true
+          description: "Base output path; .bin/.cue derived from it. Short: -o."
+          schema: { type: string }
+        - name: --image-format
+          in: query
+          required: false
+          description: "Only 'bin' is supported; any other value is rejected."
+          schema: { type: string, default: bin }
+        - name: --driver
+          in: query
+          required: false
+          schema: { type: string }
+        - name: --speed
+          in: query
+          required: false
+          description: "Read speed; effect on cdrdao read-cd is drive/build-dependent."
+          schema: { type: integer }
+        - name: --paranoia
+          in: query
+          required: false
+          description: "Error-correction level 0-3 (default 3 = full)."
+          schema: { type: integer, minimum: 0, maximum: 3, default: 3 }
+        - name: --subchannel
+          in: query
+          required: false
+          description: "Capture raw + subchannel (2448-byte) sectors."
+          schema: { type: boolean, default: false }
+        - name: --skip-verify
+          in: query
+          required: false
+          schema: { type: boolean, default: false }
+        - name: --overwrite
+          in: query
+          required: false
+          schema: { type: boolean, default: false }
+      responses:
+        "200": { description: "BIN/CUE written and verified." }
+        "400": { description: "Exit 2 — a data-session disc (mixed-mode not yet supported) or invalid arguments." }
+        "422": { description: "Exit 6 — refused: the disc is DRM-protected and a working copy cannot be made without circumvention." }
+        "500": { description: "Exit 4 — cdrdao failed or verification mismatch." }
+
+  # --------------------------------------------------------------------------
+  # settings export / settings import — #506
+  # --------------------------------------------------------------------------
+  /settings-export:
+    post:
+      operationId: settingsExport
+      summary: Save this Mac's settings to a file.
+      description: |
+        `meedya-convert settings export <file> [--categories general,encoding,
+        encodingProfiles,connections[,thisMac]] [--include this-mac]
+        [--format text|json]`.
+
+        Writes preferences, connection details and the person's own encoding
+        profiles to a JSON file that `settings import` can read on another
+        Mac. Default groups: every group except `thisMac` ("This Mac only" —
+        where FFmpeg and other tools are installed, and the CD drive's model
+        and read offset — off by default on both export and import, per the
+        #506 plan's owner decision 3). Naming `thisMac` (via `--categories` or
+        `--include this-mac`) prints its warning to stderr before writing.
+
+        NEVER writes a password, API key, token, webhook address or hook: the
+        allow-list (`SettingsKeyRegistry`) decides this per key, and secrets
+        are never read from the Keychain in the first place — only whether
+        one exists, via an attributes-only lookup, so the importing Mac can
+        be told what still needs entering (`notIncluded` / `leftOut` in
+        `--format json`; see the `SettingsCLIReport` schema below).
+
+        THE SETTINGS DOMAIN: this reads the Direct build's own settings
+        (`UserDefaults(suiteName: "com.MeedyaSuite.MeedyaConverter")`),
+        never `.standard` — inside a command-line tool `.standard` is that
+        tool's OWN, empty, settings, not the app's (`SettingsDomain.swift`'s
+        file overview). The Mac App Store build's settings live inside its
+        own sandbox, invisible to this command-line tool: exporting from it
+        is only possible from inside that app itself.
+
+        `--format json`'s shape is the `SettingsCLIReport` schema (below);
+        the full, generated JSON Schema is committed at
+        docs/schemas/settings-cli-report-v1.schema.json.
+      tags:
+        - Settings
+      parameters:
+        - name: file
+          in: query
+          required: true
+          description: "Where to write the settings file. A positional argument on the real command line (`settings export <file>`), not a flag — modelled as a query parameter here like every other option in this document, since meedya-convert is a CLI, not a real HTTP API."
+          schema: { type: string }
+        - name: --categories
+          in: query
+          required: false
+          description: "Comma-separated groups to export: general, encoding, encodingProfiles, connections, thisMac. Default: every group except thisMac."
+          schema: { type: string }
+        - name: --include
+          in: query
+          required: false
+          description: "Also include a group that's off by default. Only accepted value today: this-mac."
+          schema: { type: string, enum: [this-mac] }
+        - name: --format
+          in: query
+          required: false
+          schema: { type: string, enum: [text, json], default: text }
+      responses:
+        "200": { description: "Exit 0 — the file was written." }
+        "400": { description: "Exit 2 — an unknown --categories name, or none given (bad arguments)." }
+        "500": { description: "Exit 5 — the file could not be written (permissions, disk full, invalid path), or the exporter's own self-check refused its own output (should not happen; reported rather than silently written)." }
+
+  /settings-import:
+    post:
+      operationId: settingsImport
+      summary: Preview, or apply, a settings file made by "settings export".
+      description: |
+        `meedya-convert settings import <file> [--apply] [--mode merge|replace]
+        [--categories …] [--include this-mac] [--format text|json]`.
+
+        WITHOUT `--apply` this only shows a preview and writes NOTHING (the
+        #506 plan's owner decision 2: CLI import previews by default, with no
+        interactive prompt). WITH `--apply` the change is written, and the
+        text/JSON output additionally reports what was imported, what still
+        needs entering on this Mac, and what only takes effect the next time
+        MeedyaConverter opens.
+
+        `--mode merge` (the default) only changes what the file mentions;
+        anything the file doesn't mention stays as it is. `--mode replace`
+        makes the TICKED groups match the file exactly: settings, profiles,
+        SFTP servers, cloud destinations and other list items in those groups
+        that the file doesn't have are removed — passwords and keys already
+        saved on this Mac are never touched by either mode, and a "never"
+        setting (a password, a hook, a consent, a cached licence level) can
+        never be planted by the file, whatever it contains. There is no
+        separate `--yes` confirmation gate for `--mode replace`: `--apply`
+        itself is the one deliberate step the plan chose (to avoid an
+        interactive prompt), and the removal counts are always printed as
+        part of the SAME report `--apply` prints, before the "Imported …"
+        lines.
+
+        One bad value anywhere in the file refuses the WHOLE file — nothing
+        is ever half-imported. Refuses `--apply` while MeedyaConverter is open
+        (it keeps some settings in memory and would overwrite the import the
+        next time it saves).
+
+        NEVER reads a password, key or token from the Keychain — only
+        whether one exists (attributes-only), so "still needed" can be said
+        honestly without ever seeing a secret.
+
+        THE SETTINGS DOMAIN and THE APP STORE LIMIT: identical to `settings
+        export` above — the Direct build's own settings only, never
+        `.standard`, and never the Mac App Store build's sandboxed settings
+        or saved keys (which this command-line tool cannot see at all, so it
+        will list them as still needed even when the app already has them).
+      tags:
+        - Settings
+      parameters:
+        - name: file
+          in: query
+          required: true
+          description: "The settings file to read. A positional argument on the real command line (`settings import <file>`), not a flag — modelled as a query parameter here like every other option in this document, since meedya-convert is a CLI, not a real HTTP API."
+          schema: { type: string }
+        - name: --apply
+          in: query
+          required: false
+          description: "Write the change. Without this, only a preview is shown and nothing is written."
+          schema: { type: boolean, default: false }
+        - name: --mode
+          in: query
+          required: false
+          schema: { type: string, enum: [merge, replace], default: merge }
+        - name: --categories
+          in: query
+          required: false
+          description: "Comma-separated groups to import: general, encoding, encodingProfiles, connections, thisMac. Default: every group in the file except thisMac."
+          schema: { type: string }
+        - name: --include
+          in: query
+          required: false
+          schema: { type: string, enum: [this-mac] }
+        - name: --format
+          in: query
+          required: false
+          schema: { type: string, enum: [text, json], default: text }
+      responses:
+        "200": { description: "Exit 0 — previewed, or applied, successfully." }
+        "400": { description: "Exit 2 — an unknown --categories name, or none given (bad arguments)." }
+        "404": { description: "Exit 3 — the file could not be obtained at all: missing, unreadable, or over the 10 MB size limit. Nothing about its CONTENTS was ever examined." }
+        "422": { description: "Exit 6 — the file's CONTENTS were refused: not JSON, not a settings file, a newer format than this version reads, or a bad value. The whole file, always." }
+        "500": { description: "Exit 1 — MeedyaConverter is open (--apply only), or an unexpected apply-time failure (a full disk saving profiles; an internal safety check that should never fire)." }
 
 # ============================================================================
 # Schemas — JSON output formats and job file structures
@@ -1298,7 +1818,32 @@ components:
           description: Stream duration in seconds (may differ from file duration). Absent if unknown.
         language:
           type: string
-          description: BCP 47 language code. Absent if unknown.
+          description: >-
+            The stream's language as a canonical BCP 47 tag (for example `en`, `en-GB`,
+            `zh-Hant`), read through the shared language policy (MWBM-MEDIA-LANG, LANG-002):
+            the file's old three-letter codes are converted (`eng` → `en`, `ger` → `de`).
+            `und` when the file's value could not be recognised (the original text is then in
+            `unrecognisedLanguage`). For Matroska and WebM the track's full tag
+            (`LanguageBCP47`, which ffprobe does not read) is taken when the file has one, so a
+            file made by mkvmerge gives `yue`, not the `chi` in its old field. Absent when the
+            file states no language.
+        unrecognisedLanguage:
+          type: string
+          description: >-
+            The file's language text when it could not be recognised (`language` is then
+            `und`), kept so a person can fix it. Absent otherwise.
+        languageAsStored:
+          type: string
+          description: >-
+            The text the file's language field holds, exactly as the probe tool read it (`ger`,
+            `fre-ca`, `chi`) — what a copy would carry over. `language` is what it means; this
+            is what it says. Absent when the file states no language.
+        languageFullTagUnknown:
+          type: boolean
+          description: >-
+            `true` for a Matroska / WebM track whose full language tag could not be read while
+            the file's writer may have written one: `language` then comes from the old
+            three-letter field alone and may say less than the file does. Absent otherwise.
         title:
           type: string
           description: User-facing stream label. Absent if unset.
@@ -1306,6 +1851,45 @@ components:
           type: boolean
         isForced:
           type: boolean
+        disposition:
+          type: object
+          description: >-
+            Every role flag the file records for the stream (ffmpeg's dispositions). Absent for
+            data written before this field existed. Roles are structured data (policy TRACK-010).
+          properties:
+            isDefault: { type: boolean }
+            isDub: { type: boolean }
+            isOriginal: { type: boolean, description: The stream is in the original language (LANG-010). }
+            isComment: { type: boolean, description: Commentary. }
+            isLyrics: { type: boolean }
+            isKaraoke: { type: boolean }
+            isForced: { type: boolean, description: Forced subtitles (TRACK-030). }
+            isHearingImpaired: { type: boolean, description: Subtitles for the deaf and hard of hearing (SDH). }
+            isVisualImpaired: { type: boolean, description: Audio description. }
+            isCleanEffects: { type: boolean, description: Music and effects only. }
+            isDescriptions: { type: boolean, description: Text descriptions of the picture. }
+            isCaptions: { type: boolean, description: Closed captions. }
+            isAttachedPicture:
+              type: boolean
+              description: >-
+                ffmpeg's `attached_pic`: the stream is a picture attached to the file (cover art),
+                not a track. Kept through every copy or conversion; in a Matroska output the picture
+                is attached again as a file under its own name.
+            otherFlags:
+              type: array
+              items: { type: string, pattern: "^[a-z0-9_]+$" }
+              description: >-
+                Every other flag the file sets, by ffmpeg's own name (`still_image`,
+                `timed_thumbnails`, `dependent`, `non_diegetic`, `metadata`, `multilayer`, and any a
+                later ffmpeg adds), sorted. Kept so a copy or conversion writes them back.
+        attachmentFileName:
+          type: string
+          description: >-
+            For an attached picture: the file name the file gives it (Matroska attachments carry
+            one, such as `cover.jpg`). Absent when the file gives none.
+        attachmentMimeType:
+          type: string
+          description: For an attached picture, the MIME type the file gives it (`image/jpeg`). Absent when none.
         isEnabled:
           type: boolean
         width:
@@ -1647,6 +2231,13 @@ components:
           format: double
         videoBufferSize:
           type: integer
+        orderTracksCanonically:
+          type: boolean
+          description: >-
+            Whether outputs made with this profile put their tracks in the shared language
+            policy's standard order (MWBM-MEDIA-LANG TRACK-050/060). Absent means on — every profile
+            saved before this setting existed decodes that way. `false` keeps each kind of track in
+            the source's order.
 
     # -- Batch job file schema --
     EncodingJobConfig:
@@ -1741,6 +2332,22 @@ components:
         priority:
           type: integer
           description: Queue ordering priority (higher = processed first). Only meaningful for GUI-driven `EncodingQueue`; `batch --job-file` processes jobs strictly in array order and ignores this field.
+        orderTracksCanonically:
+          type: boolean
+          description: >-
+            This job's own track-order choice, overriding the profile's `orderTracksCanonically`:
+            `false` keeps the source's order (what `encode --keep-track-order` sets), `true` uses
+            the standard order. Absent follows the profile.
+        sourceStreamEdits:
+          type: object
+          description: >-
+            Changes made in the stream editor, keyed by the source stream's whole-file number
+            (as a string, the way JSON keys are). Each value may hold `title` (an empty string
+            clears it), `language` (a BCP 47 tag), `disposition` (the role flags, as in
+            MediaStream) and `writesAutomaticTitle` (`false` switches off the automatic title for
+            that stream). A field that is absent leaves the source as it is.
+          additionalProperties:
+            type: object
 
     # -- Reusable enums, verified against ConverterEngine source --
     VideoCodec:
@@ -1962,3 +2569,100 @@ components:
           description: Completion percentage (0-100).
           minimum: 0
           maximum: 100
+
+    # -- settings export / settings import --format json output (#506) --
+    SettingsCLIReport:
+      type: object
+      description: |
+        The `--format json` output of `meedya-convert settings export` and
+        `meedya-convert settings import`. This entry is a plain-English
+        summary, deliberately loose (`additionalProperties` is not set to
+        `false` here) — the REAL, authoritative JSON Schema is generated
+        from the settings registry and committed at
+        docs/schemas/settings-cli-report-v1.schema.json (built by
+        `SettingsCLIReportSchema.generate()`, checked byte-for-byte against
+        that file by `SettingsSchemaTests` in `ConverterEngineTests`, and
+        proven to match what the CLI actually prints by
+        `SettingsCLIReportTests`, also in `ConverterEngineTests` — see that
+        test file's header for why the schema check lives there and not in
+        `MeedyaConvertTests`). Duplicating the strict shape by hand a second
+        time here would only give it a chance to drift from the generated
+        file; this entry exists so a reader of this document does not have
+        to already know that a second file exists.
+      required: [command, appVersion, generatedAt, categories]
+      properties:
+        command:
+          type: string
+          enum: [export, import]
+          description: Which subcommand produced this report.
+        appVersion:
+          type: string
+          description: The version of MeedyaConverter that ran the command.
+        generatedAt:
+          type: string
+          format: date-time
+          description: When this report was produced.
+        file:
+          type: string
+          description: The settings file path that was read (import) or written (export).
+        mode:
+          type: string
+          enum: [merge, replace]
+          description: "Import only: how the file was, or would be, combined with this Mac's settings."
+        applied:
+          type: boolean
+          description: "Import only: true once --apply has written the change; false for a preview."
+        categories:
+          type: array
+          description: |
+            One entry per settings group the command touched, in the usual
+            order (general, encoding, encodingProfiles, connections,
+            thisMac). Each entry has at least `category`, `displayName`,
+            `selected`, `count` and `summary`; an IMPORT entry also has
+            `added`, `updated` and `removed` (never present on an EXPORT
+            entry, which has nothing to compare against). See
+            `$defs.categoryReport` in the committed schema for the exact,
+            checked shape.
+          items:
+            type: object
+        warnings:
+          type: array
+          items: { type: string }
+          description: Cautions for risky settings selected for import (for example, a switched-on "delete source after encode").
+        crossChecks:
+          type: array
+          items: { type: string }
+          description: "Import only: statements about things that will not work exactly as the other Mac had them (for example, a default profile this Mac does not have)."
+        replaceConfirmation:
+          type: string
+          description: "Import, replace mode only: one sentence naming what Replace removes, printed BEFORE the result of applying it."
+        ignored:
+          type: array
+          description: |
+            Import only: things in the file that were not imported, and why.
+            Each entry's `reason` is one of unknownGroup, unknownSetting,
+            neverImported, wrongGroup, unknownLeftOutName, unknownField
+            (`belongsIn` is only present for wrongGroup). See
+            `$defs.ignoredItem` in the committed schema.
+          items:
+            type: object
+        stillNeeded:
+          type: array
+          description: |
+            Import only, after applying: passwords, keys and consents that
+            still need entering on this Mac. Each entry's `status` is
+            "missing" or "couldNotCheck" (never treated as the same thing —
+            "couldNotCheck" never implies the item is actually missing). See
+            `$defs.stillNeededItem` in the committed schema.
+          items:
+            type: object
+        leftOut:
+          type: array
+          items:
+            type: string
+            enum: [tmdbKey, meedyaDBKey, mediaServerKey, smtpPassword, webhookAddress, webhookHeaders, hooks, makeMKVConsent, renderFarmInsecureTransport]
+          description: "Export only: the names of things set up on this Mac that the file never carries (never a value — see SettingsLeftOutItem)."
+        takesEffectNextLaunch:
+          type: array
+          items: { type: string }
+          description: "Plain-English labels of settings that only take effect the next time MeedyaConverter opens. Populated at preview time too, not only after --apply, since the engine already knows this before anything is written."

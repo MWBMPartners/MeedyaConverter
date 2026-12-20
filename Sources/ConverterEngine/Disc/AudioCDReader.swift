@@ -29,13 +29,31 @@ public struct CDTextInfo: Codable, Sendable {
     /// Disc ID / UPC.
     public var discId: String?
 
+    /// Songwriter CD-TEXT pack, disc-level. Written by `CueSheetWriter` as
+    /// the CUE sheet's disc-level `SONGWRITER` directive.
+    public var songwriter: String?
+
+    /// Composer CD-TEXT pack. Part of the Red Book CD-TEXT specification;
+    /// not currently emitted by `CueSheetWriter` (the CUE sheet dialect it
+    /// targets has no standard `COMPOSER` directive), but retained here so
+    /// it survives round-trips through disc-reading and other metadata
+    /// paths that do carry it (e.g. a future CD-TEXT pack reader).
+    public var composer: String?
+
+    /// Free-form CD-TEXT message pack, disc-level. Same caveat as
+    /// `composer` regarding CUE sheet serialization.
+    public var message: String?
+
     public init(
         albumTitle: String? = nil,
         albumArtist: String? = nil,
         trackTitles: [Int: String] = [:],
         trackArtists: [Int: String] = [:],
         genre: String? = nil,
-        discId: String? = nil
+        discId: String? = nil,
+        songwriter: String? = nil,
+        composer: String? = nil,
+        message: String? = nil
     ) {
         self.albumTitle = albumTitle
         self.albumArtist = albumArtist
@@ -43,6 +61,9 @@ public struct CDTextInfo: Codable, Sendable {
         self.trackArtists = trackArtists
         self.genre = genre
         self.discId = discId
+        self.songwriter = songwriter
+        self.composer = composer
+        self.message = message
     }
 }
 
@@ -329,10 +350,26 @@ public struct AudioCDReader: Sendable {
 
     /// Build a MusicBrainz disc lookup URL.
     ///
-    /// - Parameter toc: TOC string from `buildMusicBrainzTOC`.
+    /// Uses `MetadataSource.musicBrainz.baseURL` (declared in
+    /// `Metadata/MetadataLookup.swift`, same `ConverterEngine` module)
+    /// rather than a second hard-coded copy of the MusicBrainz host, so
+    /// the API base URL has exactly one source of truth (issue #493,
+    /// Part A). `MetadataSource` and `baseURL` are already `public`, and
+    /// both files compile into the same target, so no access-level
+    /// change was needed to reach it from here.
+    ///
+    /// This is the web-service `discid` **lookup** endpoint, not the Solr
+    /// search service, so the "Search upgrades, Nov 30 2026" changes
+    /// (issue #493) do not affect it — it is keyed by discid and its
+    /// response is not parsed here.
+    ///
+    /// - Parameter toc: TOC string from `buildMusicBrainzTOC`. Passed
+    ///   through unencoded — MusicBrainz's `discid` lookup expects the
+    ///   `+`-joined TOC literally, unlike the free-text search queries
+    ///   in `MusicBrainzClient`.
     /// - Returns: MusicBrainz lookup URL.
     public static func buildMusicBrainzLookupURL(toc: String) -> String {
-        return "https://musicbrainz.org/ws/2/discid/-?toc=\(toc)&fmt=json"
+        return "\(MetadataSource.musicBrainz.baseURL)/discid/-?toc=\(toc)&fmt=json"
     }
 
     // MARK: - AccurateRip

@@ -197,6 +197,15 @@ let package = Package(
             targets: ["ConverterEngine"]
         ),
 
+        // The Swift implementation of the shared language policy
+        // (MWBM-MEDIA-LANG, docs/standards/media-language-bcp47-policy.md).
+        // Vended on its own so a future MeedyaPlayer / MeedyaSubtitler can use
+        // it before it moves to a shared package (policy §9).
+        .library(
+            name: "MediaLanguagePolicy",
+            targets: ["MediaLanguagePolicy"]
+        ),
+
         // Command-line tool for headless / CI-driven transcoding.
         .executable(
             name: "meedya-convert",
@@ -301,6 +310,50 @@ let package = Package(
     targets: [
 
         // =================================================================
+        // MediaLanguagePolicy (Library)
+        // =================================================================
+        // The shared language policy MWBM-MEDIA-LANG 1.0.0 in Swift: canonical
+        // BCP 47 tags, reading old three-letter codes, stored (canonical) and
+        // menu (presentation) order, matching, automatic selection, sidecar
+        // names and localised names. The policy text is
+        // docs/standards/media-language-bcp47-policy.md (an exact copy of the
+        // master in MWBMPartners/MeedyaSuite-core).
+        //
+        // DEPENDS ON NOTHING BUT FOUNDATION — on purpose, so it builds and its
+        // tests run on Linux as well, and can move to a shared package later.
+        //
+        // Its one resource is the policy's reference data, an exact copy
+        // checked in CI by scripts/media-lang/check_copies.py. SwiftPM puts it
+        // in `MeedyaConverter_MediaLanguagePolicy.bundle`, which the release
+        // workflows copy into the .app and next to the command-line tool. The
+        // data's JSON Schema sits beside it and is excluded from the bundle.
+        // =================================================================
+        .target(
+            name: "MediaLanguagePolicy",
+            path: "Sources/MediaLanguagePolicy",
+            exclude: ["Resources/bcp47-language-data-v1.schema.json"],
+            resources: [
+                .copy("Resources/bcp47-language-data-v1.json"),
+            ],
+            swiftSettings: [.swiftLanguageMode(.v6)]
+        ),
+
+        // =================================================================
+        // MediaLanguagePolicyTests
+        // =================================================================
+        // Runs EVERY conformance case of the policy (all sections), each
+        // automatic-selection case again with the tracks reversed, and checks
+        // the count equals the number of cases in the file. The cases are the
+        // exact copy in Tests/Fixtures/MediaLanguage/ (read by file path, so
+        // the copy the checker guards is the one the tests use).
+        // =================================================================
+        .testTarget(
+            name: "MediaLanguagePolicyTests",
+            dependencies: ["MediaLanguagePolicy"],
+            path: "Tests/MediaLanguagePolicyTests"
+        ),
+
+        // =================================================================
         // ConverterEngine (Library)
         // =================================================================
         // The platform-agnostic core that houses:
@@ -319,6 +372,9 @@ let package = Package(
         .target(
             name: "ConverterEngine",
             dependencies: [
+                // The shared language policy (reading, writing and ordering
+                // track languages and roles). Foundation-only, in this package.
+                "MediaLanguagePolicy",
                 // Uncomment as dependencies are integrated:
                 // .product(name: "Logging", package: "swift-log"),
                 // .product(name: "Collections", package: "swift-collections"),
@@ -372,10 +428,21 @@ let package = Package(
         // project. SPM handles the Info.plist and entitlements via the
         // Resources directory.
         // =================================================================
-        .executableTarget(
-            name: "MeedyaConverter",
+        // The app is a LIBRARY target so its internals are unit-testable via
+        // `@testable import MeedyaConverterCore` (SwiftPM cannot import an
+        // executable target). The runnable app is the thin `MeedyaConverter`
+        // executable below, which just calls `MeedyaConverterApp.main()`.
+        // NOTE: the SwiftPM resource bundle is named `<PackageName>_<TargetName>`
+        // — here `MeedyaConverter_MeedyaConverterCore.bundle` (package `MeedyaConverter`,
+        // target `MeedyaConverterCore`), verified against the built artifact — the .app
+        // assembly in release.yml / dev-build.yml copies it by that name.
+        .target(
+            name: "MeedyaConverterCore",
             dependencies: [
                 "ConverterEngine",
+                // The stream editor canonicalises typed tags and names
+                // languages with the policy's own functions.
+                "MediaLanguagePolicy",
                 // Uncomment when dependencies are integrated:
                 // .product(name: "Logging", package: "swift-log"),
             ] + meedyaConverterAppDeps,
@@ -404,6 +471,34 @@ let package = Package(
                 .process("Scripting/MeedyaConverter.sdef"),
             ],
             swiftSettings: baseMeedyaConverterSwiftSettings
+        ),
+
+        // =================================================================
+        // MeedyaConverter (thin executable)
+        // =================================================================
+        // The runnable macOS app. Contains ONLY a one-line entry point
+        // (`MeedyaConverterApp.main()`); all app code lives in the
+        // `MeedyaConverterCore` library so it can be unit-tested. Kept named
+        // "MeedyaConverter" so the built binary is `.build/<config>/MeedyaConverter`,
+        // unchanged for the .app-assembly and codesigning steps.
+        .executableTarget(
+            name: "MeedyaConverter",
+            dependencies: ["MeedyaConverterCore"],
+            path: "Sources/MeedyaConverterMain"
+        ),
+
+        // =================================================================
+        // MeedyaConverterCoreTests (Unit Tests for the app module)
+        // =================================================================
+        // The app module previously had NO testable surface — an executable
+        // target cannot be `@testable import`ed. Several of this codebase's
+        // subtle defects lived here (the failable KeyEquivalent crash, the
+        // HardwareAccelerationPreference default-polarity trap). This target
+        // gives them a home.
+        .testTarget(
+            name: "MeedyaConverterCoreTests",
+            dependencies: ["MeedyaConverterCore", "ConverterEngine"],
+            path: "Tests/MeedyaConverterCoreTests"
         ),
 
         // =================================================================

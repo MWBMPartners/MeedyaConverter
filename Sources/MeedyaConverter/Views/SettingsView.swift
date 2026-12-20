@@ -6,6 +6,7 @@
 // ============================================================================
 
 import SwiftUI
+import Combine
 import ConverterEngine
 
 // MARK: - AppearanceMode
@@ -75,6 +76,10 @@ struct SettingsView: View {
                     AccurateRipSettingsTab()
                 }
 
+                Tab("MakeMKV", systemImage: "opticaldisc.fill") {
+                    MakeMKVSettingsTab()
+                }
+
                 Tab("Watch Folder", systemImage: "eye") {
                     WatchFolderView()
                 }
@@ -105,6 +110,13 @@ struct SettingsView: View {
                     MediaServerSettingsView()
                 }
 
+                // Contributing identified discs to the shared MeedyaDB
+                // database. Off by default; the API key lives in the
+                // Keychain, not in this app's settings file.
+                Tab("MeedyaDB", systemImage: "opticaldisc") {
+                    MeedyaDBSettingsTab()
+                }
+
                 // `point.3.connected.trianglepath.dotted` rather than
                 // `network`: the latter is already used by the SFTP
                 // sidebar entry in the AppViewModel, and a distributed
@@ -118,15 +130,26 @@ struct SettingsView: View {
                     AnalyticsSettingsView()
                 }
 
-                Tab("Plugins", systemImage: "puzzlepiece") {
-                    PluginManagerView()
-                }
+                // Plugins tab hidden for the Direct test build: the plugin host
+                // does not yet load or run third-party plugins (#353 deferred).
+                // Restore this Tab when the host is real.
             }
 
             // -- Account & Info --------------------------------------------
             TabSection("Account") {
-                Tab("Subscription", systemImage: "creditcard") {
-                    SubscriptionSettingsTab()
+                // Subscription tab hidden for the Direct test build: StoreKit
+                // in-app purchase only works for App-Store distribution, and
+                // Direct licensing is deferred to its own effort. Restore/replace
+                // when a Direct licensing mechanism ships.
+                // Issue #506, commit 8. This is the screen
+                // `SettingsCommand.swift` (#506 commit 7) already promises
+                // App Store users in its own `--help` text and "still
+                // needed" wording: "use Settings › Import & Export inside
+                // that app". `SettingsTransferTab` holds all of the screen's
+                // logic in `SettingsTransferViewModel` (unit-tested); this
+                // is the one line that adds it to the tab bar.
+                Tab("Import & Export", systemImage: "square.and.arrow.up.on.square") {
+                    SettingsTransferTab(appViewModel: viewModel)
                 }
 
                 Tab("Updates", systemImage: "arrow.triangle.2.circlepath") {
@@ -186,7 +209,7 @@ struct GeneralSettingsTab: View {
 struct EncodingSettingsTab: View {
     @Environment(AppViewModel.self) private var viewModel
     @AppStorage("defaultProfileName") private var defaultProfileName = "Web Standard"
-    @AppStorage("useHardwareAcceleration") private var useHardwareAcceleration = false
+    @AppStorage("useHardwareAcceleration") private var useHardwareAcceleration = true
     @AppStorage("overwriteExisting") private var overwriteExisting = false
     @AppStorage("deleteSourceAfterEncode") private var deleteSourceAfterEncode = false
 
@@ -199,8 +222,37 @@ struct EncodingSettingsTab: View {
                     }
                 }
 
+                // Global kill switch (Issue #475): per-profile hardware
+                // selection (the "Hardware Encoding" toggle in the
+                // profile editor, `EncodingProfile.useHardwareEncoding`)
+                // already decides whether a given profile *wants*
+                // VideoToolbox. This toggle does not duplicate that
+                // choice — when ON it changes nothing; when OFF it
+                // forces software encoding regardless of what the
+                // profile requests. The decision lives in
+                // `HardwareAccelerationPreference`, applied by every
+                // enqueue path in the app.
+                //
+                // The default is `true`, and must stay that way:
+                // `UserDefaults.bool(forKey:)` answers `false` for a key
+                // that was never written, so defaulting to `false` would
+                // engage the kill switch on every fresh install and
+                // silently downgrade the built-in hardwareH264 /
+                // hardwareH265 profiles to software encoding.
                 Toggle("Prefer hardware acceleration", isOn: $useHardwareAcceleration)
                     .accessibilityLabel("Use VideoToolbox hardware encoding when available")
+
+                if !useHardwareAcceleration {
+                    // Scope stated precisely. This governs jobs the app
+                    // enqueues; the `meedya-convert` CLI and the HTTP API
+                    // run with their own explicit options and are not
+                    // subject to a preference in the GUI's defaults domain.
+                    Text("Hardware encoding is forced off for jobs started in the app, "
+                         + "even for profiles that request it. The command-line tool and "
+                         + "the HTTP API are unaffected.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
 
             Section("File Handling") {
@@ -264,8 +316,35 @@ struct MetadataSettingsTab: View {
         )
     }
 
+    /// Not `@Observable`, so it never drives a redraw on its own — every
+    /// change goes through `refreshKeys()`.
+    @State private var keyManager = APIKeyManager()
+    /// What the user is typing. Cleared the moment it is saved, so a pending
+    /// key never lingers in memory longer than it must.
+    @State private var pendingTMDBKey: String = ""
+    /// Whether a key exists — NOT the key itself.
+    @State private var hasTMDBKey = false
+    /// Why the last Save/Replace/Remove changed nothing, in plain English;
+    /// nil after one that worked. This tab had no status line of its own,
+    /// so without this a refused save (`APIKeyStoreError` — the list of
+    /// saved keys could not be read safely) would have looked exactly like
+    /// a successful one. Never holds the key itself: the error wording
+    /// names no key and no file.
+    @State private var tmdbKeyError: String?
+
+    private var trimmedTMDBKey: String {
+        pendingTMDBKey.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     var body: some View {
         Form {
+            providerKeysSection
+            // #508 commit 9 — the Settings switch that finally lets someone
+            // turn auto-tagging on. `hasTMDBKey` is this tab's own state,
+            // already kept fresh above (onAppear, after Save/Remove, and on
+            // `APIKeyManager.didChangeNotification`), so the status line
+            // inside never goes stale independently of the key field above it.
+            AutoTagSettingsSection(hasTMDBKey: hasTMDBKey)
             Section("Provider backend") {
                 Picker("Strategy", selection: backend) {
                     ForEach(SuiteCoreMetadataBackend.allCases, id: \.self) { option in
@@ -304,6 +383,20 @@ struct MetadataSettingsTab: View {
         }
         .formStyle(.grouped)
         .navigationTitle("Metadata")
+        .onAppear { refreshKeys() }
+        // `keyManager` is a long-lived `@State` instance, so it cannot
+        // tell us on its own when ANOTHER `APIKeyManager` instance (e.g.
+        // `CloudStorageView`'s, in the main window) changes the TMDB
+        // record. `didChangeNotification` is how it announces its own
+        // writes; without this, "A key is saved…" could go on showing
+        // stale information until this tab happened to redraw for some
+        // unrelated reason.
+        .onReceive(
+            NotificationCenter.default.publisher(for: APIKeyManager.didChangeNotification)
+                .receive(on: RunLoop.main)
+        ) { _ in
+            refreshKeys()
+        }
     }
 
     // MARK: - Helpers
@@ -353,6 +446,144 @@ struct MetadataSettingsTab: View {
             Text("Bypassing MeedyaSuite-core. Using the built-in providers "
                  + "even when suite-core is linked.")
         }
+    }
+
+    // MARK: - Provider keys (#205)
+    //
+    // ⚠️ ONLY PROVIDERS THAT ACTUALLY RUN GET A FIELD HERE. Offering a box
+    // for a provider nothing calls would be a control that silently does
+    // nothing — which is worse than plainly not offering it. TMDB executes
+    // (`TMDBLookupService`); the rest are still URL builders with no caller,
+    // and are named below so their absence reads as honest rather than
+    // forgotten.
+    //
+    // The key goes to the Keychain, never `@AppStorage`: that is a
+    // plain-text plist in the user's Library. Same rule as MeedyaDB's tab.
+
+    @ViewBuilder
+    private var providerKeysSection: some View {
+        Section("Film and TV database (TMDB)") {
+            if hasTMDBKey {
+                Label("A key is saved in your Keychain", systemImage: "key.fill")
+                    .foregroundStyle(.green)
+                Text("For your safety the saved key is never shown again. You can "
+                     + "replace it by entering a new one, or remove it.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            // SecureField, never TextField: a key must not be readable over
+            // the user's shoulder or captured in a screen recording.
+            SecureField(
+                hasTMDBKey ? "Replace the saved key" : "TMDB API key",
+                text: $pendingTMDBKey,
+                prompt: Text("API key or read access token")
+            )
+            .accessibilityLabel(hasTMDBKey ? "Replace the saved TMDB API key" : "TMDB API key")
+
+            HStack {
+                Button(hasTMDBKey ? "Replace Key" : "Save Key") { saveTMDBKey() }
+                    .disabled(trimmedTMDBKey.isEmpty)
+                if hasTMDBKey {
+                    Button("Remove Key", role: .destructive) { removeTMDBKey() }
+                }
+                Spacer()
+                Link("Get a key\u{2026}", destination: URL(string: "https://www.themoviedb.org/settings/api")!)
+            }
+
+            if let tmdbKeyError {
+                Label(tmdbKeyError, systemImage: "exclamationmark.triangle")
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+
+            Text("TMDB gives you two credentials and either works here: the short "
+                 + "\"API Key\" or the much longer \"API Read Access Token\". Paste "
+                 + "whichever you have.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            Text("Used to look up tags for video files in the Metadata editor, "
+                 + "and to suggest which film a disc is on the MakeMKV Rip "
+                 + "screen. Saved to your Keychain, never to the app's "
+                 + "settings file.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+
+        Section("Other providers") {
+            Text("TheTVDB, OMDb, Discogs, FanArt.tv and OpenSubtitles are not "
+                 + "connected yet, so there is nowhere useful to put their keys. "
+                 + "They will appear here as each one starts working.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text("MusicBrainz needs no key and already works.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    /// Re-reads the on-disk key index and the Keychain, through
+    /// `keyManager.key(for:)` — that call itself now re-reads
+    /// `api_keys.json` from disk before answering (Codex catch-up review
+    /// finding 2), rather than trusting whatever `keyManager` last loaded.
+    /// That matters here specifically because `keyManager` is a `@State`
+    /// var that lives for as long as this Settings screen is open: without
+    /// the manager's own reload, this tab could go on reporting "no key"
+    /// (or a stale one) after `CloudStorageView` or `MeedyaDBSettingsTab`
+    /// saved something to the same file in the meantime. The key itself is
+    /// held in a local for the length of this call only — never in view
+    /// state.
+    private func refreshKeys() {
+        let stored = keyManager.key(for: .tmdb)?.apiKey
+        hasTMDBKey = !(stored ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private func saveTMDBKey() {
+        let key = trimmedTMDBKey
+        guard !key.isEmpty else { return }
+        do {
+            // Clear an unlabelled entry first. `key(for:)` returns the FIRST
+            // active match, so a key saved by an older build without our
+            // label would permanently shadow the one just entered — the
+            // field would appear to save and nothing would change.
+            try keyManager.removeKey(provider: .tmdb)
+            try keyManager.storeKey(StoredAPIKey(provider: .tmdb, apiKey: key, label: "TMDB"))
+            pendingTMDBKey = ""
+            tmdbKeyError = nil
+        } catch {
+            // Refused: say so, in the manager's own plain-English words.
+            // The typed key is deliberately KEPT in the (secure) field so
+            // "Try again" is one click rather than a retype; it is still
+            // only in the field, never shown or logged.
+            //
+            // What the person has afterwards is whatever `refreshKeys()`
+            // reads below — the message does not guess. In practice both
+            // calls refuse together (the list either can or cannot be read
+            // safely), but if the removal worked and the store then refused,
+            // the old TMDB key is gone, and the "A key is saved" line
+            // disappears after `refreshKeys()` to show it.
+            tmdbKeyError = "The key was not saved. " + error.localizedDescription
+        }
+        refreshKeys()
+    }
+
+    private func removeTMDBKey() {
+        do {
+            // Both the labelled entry and any unlabelled one, so "Remove"
+            // means removed rather than "removed the one I happened to name".
+            try keyManager.removeKey(provider: .tmdb, label: "TMDB")
+            try keyManager.removeKey(provider: .tmdb)
+            pendingTMDBKey = ""
+            tmdbKeyError = nil
+        } catch {
+            // "did not finish" rather than "was not removed": the list could
+            // in principle become unreadable between the two calls above, in
+            // which case the labelled key IS gone. `refreshKeys()` below
+            // shows what is actually saved now.
+            tmdbKeyError = "Removing the key did not finish. " + error.localizedDescription
+        }
+        refreshKeys()
     }
 }
 
@@ -484,6 +715,8 @@ struct PathSettingsTab: View {
     @Environment(AppViewModel.self) private var viewModel
     @AppStorage("customFFmpegPath") private var customFFmpegPath = ""
     @AppStorage("customFFprobePath") private var customFFprobePath = ""
+    @AppStorage("customPotracePath") private var customPotracePath = ""
+    @AppStorage("customVTracerPath") private var customVTracerPath = ""
 
     var body: some View {
         @Bindable var vm = viewModel
@@ -533,6 +766,34 @@ struct PathSettingsTab: View {
                 if let info = viewModel.engine.ffprobeInfo {
                     LabeledContent("Detected FFprobe", value: info.path)
                 }
+            }
+
+            // potrace/vtracer overrides — read by VectorConversionView /
+            // ProResVectorView (#473), not by EncodingEngine; empty means
+            // "auto-detect" via BundledToolLocator (Contents/Helpers →
+            // Homebrew/PATH), same convention as the FFmpeg fields above.
+            Section("Vector Tracing Tools") {
+                HStack {
+                    TextField("potrace Path", text: $customPotracePath,
+                              prompt: Text("Auto-detect"))
+                    Button("Browse...") {
+                        if let path = browseBinary() {
+                            customPotracePath = path
+                        }
+                    }
+                }
+                .accessibilityLabel("Custom potrace binary path")
+
+                HStack {
+                    TextField("vtracer Path", text: $customVTracerPath,
+                              prompt: Text("Auto-detect"))
+                    Button("Browse...") {
+                        if let path = browseBinary() {
+                            customVTracerPath = path
+                        }
+                    }
+                }
+                .accessibilityLabel("Custom vtracer binary path")
             }
         }
         .formStyle(.grouped)

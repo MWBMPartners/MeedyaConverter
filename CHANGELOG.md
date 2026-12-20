@@ -13,6 +13,344 @@
 
 ## [Unreleased]
 
+> NOTE for the release cut: fold these into a dated `[0.1.0-rc.4]` block. The
+> earlier version of this note said the rc.4 "Vector Conversion / ProRes to
+> Vector are now first-class sidebar entries" highlight had gone stale because
+> those converters couldn't execute — that's now fixed (#473, below): the
+> "first-class sidebar entries" claim is true again for Direct builds (hidden
+> only under `#if APP_STORE`). This backfill assumes `wip/alpha-consolidation`
+> merges to `main` first.
+
+### Added
+
+- **Track languages follow the shared language policy (MWBM-MEDIA-LANG).**
+  Every track's language is read as a proper language tag (`eng` → `en`,
+  `ger` → `de`; a value that can't be read is shown and treated as "not
+  known" rather than guessed). New files get their tracks in one fixed,
+  predictable order — video, audio, subtitles; the original language first,
+  then main before description and commentary tracks — with the language
+  written in the form each container expects and every role kept (original,
+  forced, commentary, SDH, audio description). A copy or conversion does not
+  lose or change what the file had without saying so: a language the output's
+  three-letter field has no code for (such as Cantonese, `yue`) or a value
+  nobody can read is kept as the file had it wherever the output's file type
+  really stores it (Matroska, WebM and Ogg store any text; MP4 only three
+  lower-case letters; MOV only the languages on its old QuickTime list, as
+  Apple's players read them; MPEG-TS only three-letter codes; AVI and some
+  others no language at all). Where it would be cut or dropped, it is written
+  as "not known" instead — or, in MOV, where even that can't be stored, the
+  track is given no language at all — because a cut such as `romanian` →
+  `rom` would name a different language; the job's log says exactly what
+  happened. Cover art stays cover art in MP4 (when it is JPEG, PNG or BMP —
+  the only kinds MP4 takes) and in Matroska (attached under its own name and
+  description); a picture MP4 can't take, or a file type that can't hold a
+  picture at all (WebM, MOV, MPEG-TS, AVI, Ogg and others), leaves it out,
+  and the log says so. Fonts and other files attached to a Matroska file —
+  including BMP and WebP pictures, which ffmpeg reads as plain attachments
+  rather than as cover art — are left out of any output that isn't
+  Matroska, with or without "map all streams", and the log says so too
+  (with "map all streams" they used to make an MP4, M4A or MOV job fail).
+  Matroska files made by mkvmerge keep their full language (`yue`, `fr-CA`),
+  which ffmpeg alone would read as `chi` or `fre`. Where a track has no
+  title at all, the file type keeps track titles (Matroska, WebM) and the
+  file has more than one such track or has video, the track is named after
+  its language and roles in that language ("Deutsch", "English — SDH",
+  "日本語"); a title the file already has is never replaced. The stream
+  editor accepts full tags such as `en-GB`, `zh-Hant` and `es-419` (and the
+  old codes: `eng` is saved as `en`), shows each language's name in your
+  language, can leave a language or an automatic title alone, and its role
+  switches actually reach the output. (Files made with ffmpeg can only store
+  a three-letter language: a region or script such as "United Kingdom" that
+  you set is not kept in the language field — the editor tells you before you
+  apply it. It appears in words only in an automatic title, and only where
+  one is written. #532 tracks writing the full tag.)
+
+- **Settings export and import**, in both the app (Settings › Import &
+  Export) and the command line (`meedya-convert settings export`/`import`):
+  move your preferences, connection details and your own encoding profiles
+  to another Mac, in four tick-box groups (General, Encoding, Your Profiles,
+  Connections) plus a fifth, "This Mac only", off by default. A single
+  106-setting allow-list decides what is ever considered for export, so a
+  password, API key, token, webhook address or hook is **never** written to
+  the file — not filtered out afterwards, simply never on the list in the
+  first place. Importing always previews what would change before writing
+  anything; "Add to my settings" only changes what the file mentions,
+  "Replace" can also remove what a ticked group's file doesn't have, behind
+  its own separate confirmation. Because secrets never travel, the file
+  records (by name only, never by value) which credentials were set up on
+  the exporting Mac, so the importing Mac can say exactly what still needs
+  entering, and where — without ever reading a real secret to work that out.
+  The Mac App Store build's settings live inside its own sandbox and are
+  invisible to the command-line tool; use the in-app screen for that build.
+  Two generated JSON Schema files (`docs/schemas/settings-export-v1.schema.json`,
+  `docs/schemas/settings-cli-report-v1.schema.json`) document the file format
+  and the CLI's `--format json` output, each checked against its generator by
+  a test. (#506)
+- **Automatic tagging while converting** (Settings › Metadata › "Tag files
+  automatically while converting", **off by default**): every file converted
+  from the queue (including watch folders and scheduled jobs) or AppleScript
+  is now looked up on its way through the encoder — films on TMDB, music on
+  MusicBrainz — and any tag it is missing (title, year, genre, artist, album,
+  and so on) is added. A tag the file or the job already has is never
+  replaced, the output is never renamed, and an existing Kodi `.nfo` sidecar
+  (also opt-in, and written only for an identified film) is never
+  overwritten. A lookup is capped at about 30 seconds and can never fail the
+  encode — a slow, unreachable, not-confident-enough or ambiguous result just
+  means the file converts without the extra tags, and the Activity Log says
+  what happened. Applies only to the app's own encoder: encoding pipelines
+  and the `meedya-convert` command-line tool don't tag files. Renaming the
+  output, embedding artwork, TV episodes, a CLI flag, and the REST API path
+  are deliberately not part of this and are tracked as follow-ups (#508).
+- **Vector Conversion** and **ProRes → Vector** now run for real in Direct
+  builds: bundled `potrace` (GPL-2.0-or-later, Direct-only, licence text +
+  written source offer staged in `Contents/Resources/Licenses`) and `vtracer`
+  (MIT, ships everywhere); raster → SVG and ProRes 4444 → SMIL-animated SVG,
+  with progress and Cancel. Hidden only in App Store builds (`#if APP_STORE`)
+  — the sandbox can't spawn a subprocess and potrace is GPL (#473, #494).
+- **MusicBrainz metadata lookup** in the Metadata Tag Editor: "Look Up…" searches
+  MusicBrainz recordings (keyless; the required User-Agent and a 1-request-per-second
+  throttle are built in) from the file's title/artist, lists candidate matches ranked
+  by score and closeness to the file's duration, and applies the chosen match's
+  title/artist/album/date/track (and MusicBrainz IDs) to the tag table for the
+  existing "Write Tags…" path (#205, follows #493).
+- **Video stabilization** (two-pass vid.stab: detect → transform) with Light/
+  Medium/Heavy presets and a progress/cancel UI (#323).
+- **Deinterlacing** at encode — a per-profile Off/Fast(yadif)/Quality(bwdif)
+  picker applied as the first `-vf` stage (#324).
+- **Watermarks are now applied at encode** (text via drawtext, image via the
+  `movie` source filter) and persist on the encoding profile (#298).
+- **Scene-detected chapters embed into the output** encode (#288).
+- **Multi-output** enqueues one full-fidelity job per output through the queue
+  (#335); **encoding pipelines execute** and persist, with a Run action (#278).
+- **AppleScript / JXA scripting** activated (encode / probe / list profiles),
+  with a Help page (#302).
+- **Settings undo/redo** (⌘Z / ⌘⇧Z) for profile changes (#330), a working
+  **keyboard-shortcut recorder** (#331), a **live mini-player** (#280), an
+  honest **menu-bar status** dropdown (#281), and live **parallel-encoding
+  throughput tiles** (#286).
+- CLI `batch --dir --output-mode mirror` mirrors the source folder tree (#275).
+- Team-profile pull now surfaces real local-vs-remote **conflicts** (#482).
+- Team Profile's **Git Repository sync now runs real git** — clone/fetch/
+  checkout/commit/push against your own credentials — instead of writing a
+  loose file to the "repository" path (#345).
+- **Filter Graph editor** can now **attach its composed filter to the next
+  encode** ("Apply to Next Encode" — video composed after any crop, audio into
+  `-af`), not just copy to the clipboard.
+- **Background Removal** can now **save the single processed image** ("Save…"),
+  writing the exact encoded bytes so the PNG/TIFF alpha channel is preserved
+  (#300).
+- **Smart Crop** now analyses the **selected video** — it samples frames with
+  ffmpeg, runs Vision face/saliency detection on each, and computes a stable
+  crop at the chosen aspect ratio (inside the auto-detected black-bar area when
+  one is present), with a preview frame, progress and Cancel; "Apply to Next
+  Encode" stages it onto the next queued job (#299).
+
+### Changed
+
+- **Tracks in new files are now put in a standard order** (language policy,
+  above) — including "Remux to MKV" and "Remux to MP4", which used to keep
+  the source's order. To keep the source's order, turn off "Put tracks in the
+  standard order" in the Output settings (it is saved with the profile), or
+  use `meedya-convert encode --keep-track-order`.
+- **`meedya-convert encode --audio-stream N`** (and `--video-stream`,
+  `--subtitle-stream`) now means stream **number N in the whole file** — the
+  `#N` that `meedya-convert probe` shows — not "the Nth audio stream" (#530).
+  A script that passed `--audio-stream 1` for the second audio track of a
+  film whose video is stream 0 now gets the FIRST audio track (stream #1);
+  run `probe` to find the right number. A number that isn't a stream of that
+  kind is refused with a message.
+- **`meedya-convert probe --format json`** now shows each stream's
+  `language` as a language tag — `en`, `de`, `ja` — instead of the file's
+  three-letter code (`eng`, `ger`, `jpn`). Anything reading that output must
+  expect the tags. A value that isn't a language code is shown as `und`, with
+  the original text in `unrecognisedLanguage`.
+- The engine's warnings about a job (a per-stream setting that couldn't
+  apply, a language kept as the file had it) now appear in the app's Activity
+  Log and on the command line's standard error, instead of on standard
+  output, where the app never showed them and they could break
+  `--format json` output.
+- **MOV (QuickTime) outputs** now get their track languages from the old
+  QuickTime list ffmpeg's MOV writer understands — `ger`, `fra`, `jpn`,
+  `gre` — instead of the codes it silently dropped (`deu`, `zho`, `ell`),
+  and only where Apple's players read that entry as the same language:
+  Apple reads the list's Chinese entry as Traditional Chinese, so it is used
+  only for Traditional Chinese (`zh-Hant`), and likewise Azerbaijani only in
+  Cyrillic and Mongolian only in Mongolian script. Any other language —
+  Chinese without that script, Swedish and Irish (whose entries, `sve` and
+  `iri`, Apple reads as Swedish and Irish but are the registered codes of
+  two other languages, Serili and Rigwe, which is how every other program
+  reads them), Cantonese, … — can't be stored in a MOV file: the track is
+  given no language at all, and the job's log says why. A MOV file being
+  converted is now read the way Apple's players read it, too — by the
+  number the file stores, not ffmpeg's name for it, and from its full
+  language tag where it has a valid one — so a MOV-to-MOV copy keeps
+  Traditional Chinese, Azerbaijani in Cyrillic, Mongolian in Mongolian
+  script, Swedish and Irish stored with the codes ffmpeg writes, and a
+  MOV-to-MKV copy writes what they mean (`zh-Hant`, Swedish, Irish).
+  Simplified Chinese and Azerbaijani in Arabic script, which ffmpeg's MOV
+  writer cannot store, still get no language in a MOV, with a note. The
+  fifteen QuickTime language numbers ffmpeg has no name for — Dutch,
+  Galician, Afrikaans, Breton, Scottish Gaelic and others — are read too:
+  MP4 and MKV keep them, and a MOV keeps Dutch. An MP4 (not a MOV) is read
+  as Apple's players read it there: an old QuickTime number in an MP4 is no
+  language to them, so it is no longer taken as German, Swedish and so on.
+  MOV also keeps no track role but "default" — commentary, SDH and the rest
+  are lost; #541 will make the log say so.
+- **Cover art in a file type that can't hold it** (WebM, MOV, MPEG-TS,
+  MPEG-PS, AVI, Ogg, FLV, AIFF, CAF, W64/RF64, MXF, 3GP) is now left out on
+  purpose, with a line in the job's log, and so is cover art in an output
+  with no video at all (an audio-only MP4/M4A); a Matroska output keeps it
+  as an attachment. Pipelines, the Shortcuts "Convert Media" action and the
+  quality preview now treat cover art exactly as a normal encode does.
+- **The Shortcuts "Convert Media" action** now also returns a short message
+  saying what the output keeps differently from the source (the same lines
+  the app's job log shows); its result value is still the converted file's
+  path. **Pipeline** encode steps write the same lines to the Activity Log.
+- The app module was split into a thin `MeedyaConverter` executable plus a
+  testable `MeedyaConverterCore` library (#499), giving app-module code unit
+  tests for the first time.
+
+### Fixed
+
+- **A Matroska track whose language has no code on the older three-letter
+  list (ISO 639-2) lost it**:
+  mkvmerge writes "und" in the old language field for Abaza (`abq`),
+  Western Panjabi (`pnb`) and tags such as `und-Latn`, keeping the real
+  language only in the full tag. Matroska, MP4 and MPEG-TS outputs came out
+  with no language while the log said "kept as the source had it". The
+  language is now written (`abq`, `pnb`; MP4 and MPEG-TS, which hold only
+  three letters, get "not known" for the `und-…` tags, and the log says what
+  is not saved).
+- **Fonts and other attachments made a conversion fail** with "map all
+  streams" on: MP4, M4A and MOV jobs from a Matroska file with an attached
+  font, or a BMP or WebP picture, were refused by ffmpeg; MPEG-TS turned the
+  font into a stray data stream. Attachments are now left out of anything
+  but Matroska, with one note per job listing them — with "map all
+  streams" or without.
+- **A MOV-to-MOV copy lost Traditional Chinese, Azerbaijani in Cyrillic,
+  Mongolian in Mongolian script, Swedish and Irish** stored with the old
+  QuickTime codes ffmpeg writes (and a remux to MP4 or MKV turned the Swedish
+  into Serili): the MOV's languages were read by ffmpeg's names for them,
+  not as Apple's players read them. They are now read as Apple does, and
+  kept. (Simplified Chinese and Azerbaijani in Arabic script still cannot be
+  stored in a MOV; the log says so.)
+- **A damaged full language tag replaced a valid language**: a Matroska or
+  MOV track whose old language field said English, but whose full tag was
+  damaged, came out with the damaged text (or no language), while the log
+  said it was "kept as the source had it". A full tag is now used only when
+  it is a real language tag; otherwise the old field's language is kept, and
+  the log says the full tag was ignored.
+- **A very long full language tag was cut short** — into a different tag —
+  and written as the track's language. A tag longer than the converter reads
+  (256 bytes) is now ignored, with a note, never cut.
+- **One malformed MOV track could cost another track its language**: an
+  empty full-tag box on one track made the whole track list unreadable when
+  read from disk, so a Traditional-Chinese track came out with no language.
+  Fixed; and when a MOV or MP4 track list really cannot be read, the log now
+  says a fuller language may not have been read.
+- **Fifteen QuickTime language numbers were lost from every output** —
+  Dutch, Galician, Afrikaans, Breton, Scottish Gaelic, Mongolian and others
+  that ffmpeg has no name for but Apple's players read. They are now kept
+  (MOV keeps Dutch; MP4 and MKV keep them all; MOV says why it cannot store
+  the rest).
+- **An MP4 holding old QuickTime language numbers was read as a MOV**, so
+  its tracks were taken as German, Swedish, Irish … where Apple's players
+  read no language. It is now read as Apple reads it.
+- **A Matroska track marked `sve` with a Swedish full tag went into a MOV as
+  `sve`**, noted as "the source's own QuickTime code". Only a MOV's own
+  Swedish or Irish is kept that way now; anything else gets no language in a
+  MOV, with the reason.
+- The log said a language such as `abq` "has no three-letter code" — but
+  `abq` is three letters; it now says it has no code on the older
+  three-letter list (ISO 639-2). The stream editor's warning says the same.
+- **MOV outputs kept a language the log said was not stored**: given no
+  value, ffmpeg copied the source's own — Cantonese, Mandarin and Min Nan
+  from mkvmerge files came out as "Chinese" (which Apple's players read as
+  Traditional Chinese), and a track set to Swedish in the stream editor kept
+  its old English — while the log said "no language is stored". The
+  language is now removed, so the log is true.
+- **A GIF or TIFF cover made an MP4 conversion fail** — ffmpeg's MP4 writer
+  takes only JPEG, PNG or BMP cover art. Such a picture is now left out, with
+  a note, and the job succeeds.
+- **An unregistered language (such as `xx-bogus`) went into Ogg without a
+  word**; it is kept, and the log now says it is not a registered language,
+  as it already did for Matroska.
+- **Reading a Matroska file's own track list could take half a minute and
+  hundreds of megabytes** for a damaged or hostile file with millions of empty
+  track entries, and a file padded with thousands of filler elements before
+  its track list was not read at all. The list is now walked without copying,
+  filler is skipped, and a list of more than 1,024 tracks is treated as
+  unreadable (the log then says the full language could not be read).
+- **A film with cover art could not be converted to WebM** — ffmpeg refused
+  the whole job. The picture is now left out, with a note.
+- **Cover art turned into a stray extra stream** in MPEG-TS (a data stream)
+  and AVI (a one-frame video track). It is now left out, with a note.
+- **Matroska cover art was renamed and lost its description**
+  (`small_cover.png` became `cover.png`; two covers became `cover-3.jpg` and
+  `cover-4.png`). Names, MIME types and descriptions are now kept.
+- **Unreadable language values were cut to a different language** in MP4
+  (`romanian` → `rom`, which is Romany) and dropped in MPEG-TS, while the log
+  said they were kept. They are now written as "not known", and the log says
+  why.
+- **Matroska files made by mkvmerge lost their full language tags**:
+  Cantonese, Mandarin and Min Nan came out as "Chinese" (`chi`) — Cantonese
+  even titled "中文" — and Canadian French as plain French, with nothing in
+  the log. The file's own full tag is now read and kept as far as the output
+  can store it; where the full tag cannot be read, the log says a fuller
+  language may have been lost, and no automatic title is made from the old
+  code.
+- The stream editor said a language such as `und-GB` "has no three-letter
+  code"; it now says it is the region that cannot be stored. Clearing a
+  track's own title now shows "No title" and the automatic-title switch off,
+  as the encode will do.
+- **Choosing or editing a particular stream could affect the wrong track**
+  (#530): stream numbers from the app, the command line
+  (`--audio-stream` etc.), subtitle tone-mapping and per-stream settings were
+  sent to ffmpeg as if they counted only one kind of stream. They are now
+  converted properly, and a number that isn't a stream of the right kind is
+  refused with a plain message instead of quietly picking something else.
+- **Tone-mapped subtitles lost their language, title and flags**, and the
+  stream editor's Default/Forced switches were never written — both fixed.
+- **Pipeline encode steps, the Shortcuts "Convert Media" action and the
+  quality preview ignored per-stream settings**: they built the ffmpeg
+  command without reading the file's streams. They now read them first, as a
+  normal encode does, and refuse — with the same plain message — settings
+  that can't be matched to this file's tracks.
+- Per-stream video quality (CRF) and preset settings, and subtitle choices
+  for a stream that isn't a subtitle stream of the file, are now reported
+  when they can't apply, like every other per-stream setting.
+- The TestFlight (App Store) build now includes the app's resource bundles
+  (assets, AppleScript definition, in-app Help, language data).
+
+- A staged or auto-detected crop is now dropped (with a warning) when the
+  profile copies the video stream, instead of emitting `-vf crop=…` next to
+  `-c:v copy`, which FFmpeg rejects and which failed the whole job.
+- **Storage Analysis** now reads codec, resolution, HDR and duration with
+  **ffprobe** (a few concurrent probes, with progress and Cancel) instead of
+  guessing them from file names; files ffprobe cannot read keep the file-name
+  guess and the report says how many did (#365).
+- **ffmpeg resolution** in Image conversion, Voice Isolation and the Media
+  Browser now goes through the bundled binary (Contents/Helpers) instead of
+  PATH/Homebrew, so those features work in a Finder-launched notarized app.
+- **Dual Dynamic HDR** wrappers (`dovi_tool`, `hdr10plus_tool`) now resolve
+  their binaries via the shared bundled-tool locator (Contents/Helpers →
+  Homebrew → PATH), instead of a hardcoded path list that never checked the
+  app's bundled tools.
+- **Voice Isolation** removed the placeholder "ML Sound Analysis" method (it ran
+  the same band-pass as the basic method) and the inert centre-channel toggle.
+- **Disc burn "Simulate"** no longer writes a real disc on the hdiutil/growisofs
+  paths (only the Audio-CD `-dummy` path is a genuine dry run); "Verification
+  passed" is reported only when a verify actually ran.
+- **Video Trimmer** now seeds the timeline from the real file duration (was a
+  hardcoded 120 s); **metadata tag editor** reads existing tags and writes
+  losslessly without dropping the audio/video when embedding artwork (#320).
+- Queue drag-reorder moves the correct job when finished jobs are present; a
+  zero-condition conditional rule can no longer be saved (it matched everything);
+  CMX3600 EDL export no longer emits garbage columns (dangling-pointer UB).
+- Hidden dead-end surface: iCloud Cloud Sync (no iCloud entitlement in
+  Direct). Vector Conversion / ProRes-to-Vector are no longer in this list —
+  see Added, above (#473).
+
 ### Security
 
 - **F-002 defence-in-depth complete -- remaining user-derived path
@@ -52,6 +390,19 @@
 
 ### Added
 
+- **Audio CD → BIN/CUE imaging executor + `disc` CLI (#495 P1)** -- the executor
+  half of the disc-backup-imaging feature (#492). `meedya-convert disc`
+  (`drives` / `toc` / `image`) reads a Red Book Audio CD via cdrdao and writes a
+  verified BIN/CUE, feeding the existing serialiser core. New engine types
+  (`RawCDReadPlanner`, `CdrdaoTocParser`, `CdrdaoProgressParser`,
+  `DiscImagingController`, `BundledToolLocator`, `DiscProtectionDetector`,
+  `DriveListingParser`); `ImagingConfig.imageFormat` is finally consumed and
+  `DiscImageFormat.ccd` added. 29 unit tests incl. a `.toc` → `DiscTableOfContents`
+  → CUE round-trip. A DRM detect-and-warn gate (raw imaging only, never
+  circumvention) is built in. Device I/O is hardware-verified on the manual
+  matrix — there is no optical drive in CI; the pure logic is unit-tested.
+  Direct distribution only (the App Store sandbox has no raw-device access).
+  Also fixes the fabricated `/dev/rdisk` device paths in `BurnSettingsView`.
 - **Cloud-upload execution (PR #472)** -- real, authenticated upload to S3
   (SigV4), Dropbox, Google Drive, OneDrive (chunked/resumable), and SFTP
   (`scp`), reachable from `CloudStorageView` and the `.uploadCloud`
@@ -190,6 +541,174 @@ released `v0.1.0-rc.3`; `docs/api/meedya-convert-api.yaml` and
 
 ### Fixed
 
+- **Bounded-concurrency queue, opt-in and defaulted to width 1 (#286)** -- the
+  queue runner (`startQueue()`) is now a `TaskGroup` whose width is re-read
+  from the Max Concurrent Jobs setting on every slot top-up, replacing the
+  previous `while ... nextPendingJob()` loop. At width 1 -- the default, and
+  what an unentitled install is unconditionally clamped to via
+  `FeatureGateManager`/`.parallelEncoding` (`FreeGateProvider` grants only
+  `.free`-tier features, and `parallelEncoding` requires `.plus`) -- the
+  sequence degenerates to exactly the old claim-run-await-claim behaviour.
+  Going concurrent surfaced three bugs that were already latent in the
+  sequential code: `EncodingEngine` held a single `activeController` optional
+  cleared unconditionally by a `defer`, racing `cancelCurrentJob` even today
+  (now a keyed `[UUID: FFmpegProcessController]` registry so a finishing pass
+  can only clear its own entry); both statistics-write call sites constructed
+  a fresh `EncodingStatisticsStore` per write, whose `NSLock` protects nothing
+  across instances (writes now go through one serialising
+  `EncodingStatisticsRecorder` actor); and `EncodingActivityIndicator`'s
+  `guard !isTracking` meant the first job to finish would tear down the
+  menu-bar/dock indicators while others were still running (lifecycle moved
+  to the queue: start on first claim, stop only once the queue drains). Also
+  fixed: `PostEncodeHookRunner` was an `actor` whose doc comment promised
+  strictly-one-at-a-time execution, but Swift actors are reentrant and its
+  body was one bare `await chain.execute(...)`, so two completions landing
+  together ran their hook chains in parallel regardless -- real serialisation
+  now comes from chaining each run behind a stored tail `Task`, in
+  `EncodingPersistenceActors.swift`. **Width > 1 has never been run**:
+  `swift test` cannot execute in this environment and CI cannot spawn a real
+  multi-job FFmpeg encode, so concurrent execution is unverified at runtime --
+  which is exactly why it ships opt-in, entitlement-gated, and defaulted off.
+- **A/B comparison now has a working capture -> persist -> compare loop
+  (#329)** -- `ComparisonLibraryView` was a permanently empty screen:
+  `entries` had no writer anywhere, `ComparisonView` was never instantiated,
+  and `ComparisonCapture`/`FrameComparisonExtractor`'s argument builders were
+  referenced only from a comment. A capture sheet now extracts frames through
+  a real `FFmpegProcessController` and computes real SSIM/PSNR/VMAF; entries
+  persist as JSON via the new `ComparisonLibraryManager`
+  (`~/Library/Application Support/MeedyaConverter/comparison_library.json`,
+  mirroring `RecentFilesManager`'s convention), and selecting a persisted
+  entry opens the comparison instead of the view staying permanently empty.
+- **Menu-bar mode now works (#281)** -- `MenuBarController` was a complete
+  `NSStatusItem` implementation that was never constructed anywhere, and the
+  `showMenuBarStatus` toggle it was meant to obey was itself read by nothing.
+  The controller is now held for the app's lifetime with its visibility
+  tracking the toggle live from both the main window's scene and the Settings
+  scene -- previously the sync was attached only to the main window's scene,
+  so toggling the setting with the main window closed (menu-bar-only use, the
+  exact scenario this feature exists for) did nothing.
+- **`meedyaconverter://` URLs now route through `URLSchemeHandler` (#356)** --
+  `onOpenURL` silently discarded every non-profile URL while
+  `URLSchemeHandler` (encode/probe/open, fully implemented) had zero
+  references anywhere in the app. Non-profile URLs are now routed through it
+  against the live `AppViewModel`; unparseable URLs and unmapped view names
+  now produce a visible warning instead of silence, and the dead
+  `routeAction` placeholder was removed.
+- **"Prefer hardware acceleration" is now a real kill switch (#475)** -- the
+  setting was persisted by Settings and read by nothing. A new
+  `HardwareAccelerationPreference` now applies it at all seven of the app's
+  `EncodingJobConfig`-building enqueue paths (`enqueueSelectedFile`,
+  `enqueueWatchFolderFile`, `ScriptingBridge`, the Automator
+  `EncodeMediaAction`, `ResumableJobsView`, `ScheduleView`, and
+  `FFmpegPreviewView`, the last so the command preview doesn't show hardware
+  arguments the encode won't actually use) -- deliberately excluding the CLI
+  and HTTP API, which keep their own explicit options and should not change
+  behaviour because of a GUI checkbox. It is a kill switch, not a duplicate
+  of the per-profile `EncodingProfile.useHardwareEncoding`: on, profiles
+  decide as before; off, hardware encoding is forced off even when the
+  profile asks for it. Fixed in the process: the stored default was `false`
+  and was read via `UserDefaults.bool(forKey:)`, which answers `false` for a
+  key that was never written -- so the kill switch would have been engaged on
+  every fresh install and for every existing user who never touched the
+  (previously dead) toggle, silently downgrading the built-in `hardwareH264`/
+  `hardwareH265` profiles to software encoding. The default is now `true`,
+  read via `object(forKey:)` so "absent" is distinguished from "explicitly
+  off".
+- **Post-encode hooks now fire on job failure too (#277)** -- the hook chain
+  (`PostEncodeActionChain`) was invoked only from the success branch, so
+  every `runOnFailure` action configured in the Hooks tab was dead. The
+  failure branch now loads the persisted chain and executes it with
+  `success: false`, guarded and fire-and-forget exactly like the success
+  path, so a throwing action cannot take down the queue runner.
+- **Toolbar commands resolve through the shortcut manager, and five
+  View-menu navigation commands now exist (#331)** --
+  `KeyboardShortcutManager.binding(for:)` had zero callers, so rebinding a
+  shortcut in Settings changed nothing; the File menu's Import command and
+  the Encode toolbar command (and their tooltips, previously hard-coded
+  "(Cmd+O)"/"(Cmd+Return)") now resolve through it, with `ShortcutBinding.
+  keyEquivalent` made failable so a corrupt or multi-character key persisted
+  in `UserDefaults` degrades to the caller's fallback instead of trapping via
+  `KeyEquivalent(Character(binding.key))`. The five `navigate.*` shortcuts
+  (Cmd+1-5) had no command anywhere, so their rows in the shortcut editor
+  were decorative; a new View-menu `CommandGroup` now provides all five
+  (`navigate.settings` opens the Settings scene, there being no
+  `NavigationItem` case for it).
+- **ScriptingBridge's `probe(file:)` no longer blocks a thread on a semaphore
+  for up to 60 seconds (#451)** -- replaced with Cocoa Scripting's own
+  suspend/resume idiom (`NSScriptCommand.current()` +
+  `suspendExecution()` / `resumeExecution(withResult:)`), with the timeout
+  outcome preserved by a structured `TaskGroup` race instead of a blocking
+  wait. The method's own former comment claimed this "would require
+  restructuring as an NSScriptCommand subclass ... out of scope"; that was
+  verified wrong against the real SDK header. This describes how the method
+  behaves *if* AppleScript dispatch reaches it -- it still doesn't:
+  `MeedyaConverter.sdef` has no `<cocoa>` mapping elements and nothing
+  registers `ScriptingBridge.shared` (#302), so the semaphore removal is real
+  but the code path is presently unreachable via a live Apple Event.
+- **Scene detection now runs ffmpeg (#288)** -- `detectScenes()` built FFmpeg
+  arguments, logged "requested", and returned without spawning anything;
+  `detectedScenes` was only ever populated by manually-added markers. It now
+  runs ffmpeg, drains progress, reads the metadata file, and parses real
+  scene timestamps -- `SceneDetector.swift` itself is unchanged, since its
+  `buildDetectionArguments`/`parseSceneOutput` already matched ffmpeg's
+  output format; the capability was never missing engine code, only a
+  caller. "Apply to Job" stays disabled with a stated reason, because
+  `EncodingJobConfig` genuinely has nowhere to put chapters -- that part of
+  #288 remains open.
+- **Concatenation now has a working Start action (#322)** -- the
+  Concatenate screen offered file reordering, a method picker, a crossfade
+  slider and live compatibility warnings, but contained no process
+  invocation at all, so it could never produce output. `startConcatenation()`
+  now runs `VideoConcatenator.buildDemuxerConcatArguments` through a real
+  `FFmpegProcessController`, surfaces live progress and real errors, and
+  verifies the joined file exists before reporting success. The re-encode/
+  filter path (`buildFilterConcatArguments`, still zero callers) is left
+  visibly disabled with an honest label rather than as a crossfade slider
+  that silently does nothing. Also fixed: the error banner was shared with
+  the file-import alert, so a dismissed import error lingered as red text in
+  the Concatenate section, implying a join had failed that was never
+  attempted -- now separate state.
+- **Inline metadata search no longer fabricates an empty result (#493)** --
+  `SuiteCoreMetadataAdapter.searchViaInline` returned `[]` behind a comment
+  claiming it was "a pass-through" to the `MetadataProviders` implementations.
+  The comment was false -- no provider was ever called -- and an empty array is
+  indistinguishable from "the provider ran and found nothing", so any caller
+  would have reported a successful lookup that never happened. There is nothing
+  to pass through to: every inline client in `Sources/ConverterEngine/Metadata/`
+  builds request URLs only, and that directory contains no `URLSession`, no
+  `URLRequest` and no `JSONDecoder` for any of TMDB, TheTVDB, MusicBrainz,
+  Discogs, FanArt.tv, OpenSubtitles or OMDb. The method now throws a new
+  `SuiteCoreBridgeError.notImplemented(_:)` naming the requested source. No
+  production code calls the adapter and no test asserted the old behaviour, so
+  nothing regresses; three regression tests were added.
+- **CI now runs on the working branch (#496)** -- `build.yml` triggered only on
+  push/PR to `main`/`beta`/`alpha`. Because the project deliberately avoids PR
+  stacking and keeps all work on one long-lived `wip/**` branch, the moment a PR
+  merged that branch lost every trigger: six commits accumulated with no build
+  and no test run, including ~1,350 lines of disc-imaging code whose own commit
+  message said "not yet built/tested". `'wip/**'` added to the push branch list;
+  the first run retro-verified all six. CodeQL and Dependency Review still gate
+  only the eventual PR, deliberately.
+
+- **MusicBrainz search queries now Lucene-escaped and phrase-quoted, base URL
+  centralised (#493, Part A)** -- `MusicBrainzClient.buildRecordingSearchURL` /
+  `buildReleaseSearchURL` previously interpolated titles/artists raw into the
+  Lucene `query=` parameter, so multi-word values only bound their first token
+  to the field (`recording:Bohemian Rhapsody` searched only `Bohemian`), Lucene
+  special characters (`: ( ) " \` …) corrupted the query, and URL-reserved
+  characters (`& + / :`) could break the request under the permissive
+  `.urlQueryAllowed` set. Each field value is now emitted as a phrase-quoted,
+  backslash-escaped Lucene clause (`field:"value"`) and percent-encoded with a
+  tightened character set. The MusicBrainz base URL, previously duplicated as a
+  hard-coded literal in `AudioCDReader.buildMusicBrainzLookupURL`, now resolves
+  from the single `MetadataSource.musicBrainz.baseURL` source of truth. No API
+  endpoints, parameters, or public signatures changed; new unit tests cover
+  phrase-quoting and reserved-character escaping. (Preparatory hardening ahead
+  of the reported MusicBrainz search-API changes tracked in #493. The Nov 30
+  2026 changes were subsequently assessed against every MusicBrainz call in the
+  codebase and require **no migration** -- none of the breaking tickets
+  (SEARCH-444/642/666/752/764) touch the entities, fields, or response
+  properties we use; see #493 Part B.)
 - **HDR PQ/HDR10 colour signalling now emitted, and a latent HLG-signalling
   regression fixed alongside it** -- `buildPQPreservationArguments()`
   existed but was never wired in, so PQ/HDR10/Dolby-Vision-base-layer
@@ -383,6 +902,73 @@ released `v0.1.0-rc.3`; `docs/api/meedya-convert-api.yaml` and
   to match (re #428).
 
 ### Documentation
+
+- **DR-0001 recorded: GPL disc tools bundled in Direct builds only (#494)** --
+  `docs/decisions/0001-gpl-disc-tools.md` decides that `cdrdao` / `ddrescue` /
+  `wodim` are bundled in the Direct `.dmg` under GPLv2 §2 / GPLv3 §5 "mere
+  aggregation" (each tool's licence text shipped alongside it, plus a written
+  offer for source), invoked only as subprocesses and never linked into
+  `ConverterEngine`. The original framing of #494 treated the App Store
+  question as a licensing decision; it is in fact settled by a technical
+  fact that made that framing moot: `MeedyaConverter-AppStore.entitlements`
+  declares `com.apple.security.app-sandbox` with no raw optical-device
+  entitlement, and Apple offers none -- disc imaging cannot work in an App
+  Store build under any tool licence, so the feature stays Direct-only on
+  technical grounds regardless. The drafted `ToolBundleManifest` entries are
+  recorded in the decision but deliberately not added to `defaultManifest`
+  until the binaries are actually staged, which would otherwise assert
+  binaries the app does not yet bundle.
+- **The HTTP API is no longer documented as fabricated (#497)** --
+  `docs/api/meedya-http-api.yaml`, its README section and the Swagger UI banner
+  were written on 2026-07-28, when `APIServer`'s endpoints really were stubs.
+  They were wired to the real engine afterwards and the documents were never
+  updated, so anyone opening the bundled Swagger UI saw four of five routes
+  struck through as `deprecated` with summaries beginning "NOT IMPLEMENTED --
+  fabricated". All five routes in fact call the real engine
+  (`EncodingQueue.addJob`, `EncodingEngine.probe(url:)`, `jobsSnapshot()`,
+  `profileStore.allProfiles()`, real version and uptime). `deprecated` and
+  `x-status: not-implemented` removed; response schemas corrected against the
+  handlers' actual output (`/probe` had reused one existence-only schema for
+  both 200 and 404 and omitted its 503 branch entirely; `/status` documented
+  `uptime` where the handler emits `uptimeSeconds`; `/profiles` documented
+  FFmpeg binary names where the handler emits Swift enum raw values). The one
+  genuine limitation -- `POST /encode` enqueues but nothing starts the queue
+  runner -- is now documented in its place.
+- **`meedya-convert serve` documented (#497)** -- the subcommand shipped in
+  `1773763` but appeared in neither the CLI OpenAPI spec nor the in-app CLI
+  reference, so `--help` was the only way to find it. Both now cover `--port`,
+  `--api-key`, the mandatory bearer token, the all-interfaces bind, the queue
+  runner limitation and the exit codes. Three documents also claimed "there is
+  no `meedya-convert serve` -- the CLI cannot start this server"; in fact
+  `APIServerView` has no `NavigationItem` case, so the CLI is the *only* way to
+  start it -- the exact inverse of what was written.
+- **Architecture and feature docs reconciled with the source tree (#497)** --
+  `docs/Architecture.md` was presenting seven modules deleted by the orphan
+  sweep as live architecture (`EncodingReport`, `HDRPolicyEngine`,
+  `MetadataPassthrough`, `MetadataTagger`, `PQToHLGPipeline`,
+  `SmartCropIntegration`, `SubtitleConverter`), and listed six more that exist
+  but have no call site. Deleted entries removed, the HDR/Subtitles/Metadata/
+  Backend rows rewritten to describe the paths that actually run, and a new
+  "Dormant modules" subsection added so the diagram cannot be read as a claim
+  that dormant capabilities ship. `FEATURES.md` and `PROJECT_STATUS.md`
+  dead-code tables were stale in both directions -- five rows described files
+  that no longer exist, five more still called a feature dead after the
+  2026-08-04 wave fixed it -- and are now correct.
+- **Two false capability claims removed (#497)** -- `docs/Home.md` advertised
+  "MusicBrainz, TMDB, TVDB, Discogs, FanArt.tv integration" and `docs/FAQ.md`
+  listed metadata lookup among the reasons the app touches the network. Neither
+  is possible. The FAQ's network list now names only what genuinely makes
+  requests, each checked for a live caller.
+- **MusicBrainz Nov 30 2026 re-verified against primary sources (#493)** -- the
+  announcement and all twelve linked SEARCH tickets were fetched first-hand
+  this session (MetaBrainz egress, previously HTTP 403, now returns 200), so
+  the "verified safe" conclusion no longer rests on transcribed text. Two
+  ticket details not present in the announcement are now recorded in
+  `MusicBrainzClient`'s doc comment: SEARCH-666 shows `quality:low|normal|high`
+  are broken *today* and only the numeric forms work, with the fix making the
+  names correct -- the previous comment told a future implementer the opposite;
+  and SEARCH-681 adds Genre as a search *target type*, not a search *field*,
+  with genre-name search already available through `tag`.
 
 - **README / PROJECT_STATUS / FEATURES honesty reconciliation** -- audited
   every user-facing feature claim in README.md, PROJECT_STATUS.md, and
@@ -744,7 +1330,7 @@ All four deferred items from the #380 security + memory audit closed:
 - **Advanced features** -- Watch folders, A/B comparison, VMAF/SSIM, scene detection, AI upscaling, content-aware encoding, DCP creation, audio fingerprinting, media server notifications, preset sharing (Phase 7.10-7.20)
 - **Media Metadata Lookup** -- New Phase 14: MusicBrainz, TMDB, TVDB, IMDB, MeedyaDB, Discogs, FanArt.tv, OpenSubtitles integration
 - **Image Conversion** -- New Phase 15 (future version): Bulk image format conversion (JPEG, PNG, WebP, AVIF, HEIC, RAW, JPEG XL, etc.)
-- **Audio format compatibility guide** -- Comprehensive conversion matrix documentation ([help/audio-format-compatibility.md](help/audio-format-compatibility.md))
+- **Audio format compatibility guide** -- Comprehensive conversion matrix documentation (`Sources/MeedyaConverter/Resources/Help/audio-format-compatibility.md`)
 - **Platform-specific format policy** -- Support formats on platforms where libraries exist; regularly check for new availability (Phase 3.27)
 - **Feature gating system** -- Lightweight capability/tier architecture (free/pro/studio) in ConverterEngine (Phase 1.11)
 - **AI-Powered Features (wishlist)** -- Phase 18: AI captioning (with music/singing), AI audio translation, AI video upscaling, AI HDR enhancement. Aspirational -- may never be implemented

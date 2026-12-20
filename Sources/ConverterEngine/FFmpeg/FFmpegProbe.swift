@@ -112,6 +112,63 @@ public final class FFmpegProbe: Sendable {
         self.byteCap = byteCap
     }
 
+    // MARK: - Format tag keys
+
+    /// The `format_tags` keys ffprobe is asked to return.
+    ///
+    /// **Why this list matters beyond just "what the probe reports".** Issue
+    /// #508's auto-tag merge (`AutoTagMerge.additions`, added alongside this
+    /// change) only fills in a tag key the file DOESN'T already have — the
+    /// job's own tags and the source file's tags always win over a looked-up
+    /// value. But that rule can only see a key the probe actually asked
+    /// ffprobe for. The original eight-key list (`title, artist, album,
+    /// date, comment, genre, track, encoder`) left out most of what
+    /// `TMDBTagMapping.applying` and `MusicBrainzTagMapping.applying` write,
+    /// so "never overwrite" was blind to an existing `year`, `description`,
+    /// `director`, `tmdb_id`, `album_artist`, `tracknumber`, `disc`, or any
+    /// MusicBrainz identifier tag — a file that already carried one of those
+    /// under an alias spelling could have ended up with a second, redundant
+    /// copy from the lookup sitting next to it.
+    ///
+    /// Confirmed against a real `ffprobe` build (9.0.1) on 2026-09-25 that
+    /// `-show_entries format_tags=<list>` genuinely narrows the JSON output
+    /// to only the named keys, rather than ffprobe ignoring the filter — a
+    /// file tagged with `title`, `artist`, `director`, `album_artist` and
+    /// `tmdb_id` returned only `title`/`artist`/`comment` when the filter
+    /// named just those three, and returned all five once the filter named
+    /// them.
+    ///
+    /// **Keep this list in step with the canonical keys (and aliases) that
+    /// `TMDBTagMapping.applying` and `MusicBrainzTagMapping.applying`
+    /// write.** `AutoTagMergeTests` pins `keysItMayWrite ⊆ formatTagKeys` so
+    /// a future key added to either mapping without a matching probe key
+    /// fails a test instead of silently duplicating a tag.
+    ///
+    /// **This is also the only place this string is built** — confirmed by
+    /// `grep -rn format_tags= Sources Tests --include=*.swift` before this
+    /// change, which found just this one call site — so widening it here is
+    /// the whole change. It does have a visible side effect though: this
+    /// dictionary becomes `MediaFile.metadata`, which both the app's tag
+    /// editor (`MetadataTagEditorView`) and the `meedya-convert probe`
+    /// command display by iterating every key present, so widening this
+    /// list means both of those now show more tag rows for files that carry
+    /// them — that is intended (those tags were always in the file; the
+    /// probe just wasn't asking for them), not a regression.
+    public static let formatTagKeys: [String] = [
+        // The original eight.
+        "title", "artist", "album", "date", "comment", "genre", "track", "encoder",
+        // TMDB (`TMDBTagMapping.applying`): `year` is the alias `date` is
+        // checked against; the rest had no probe key at all before this.
+        "year", "description", "synopsis", "director", "tmdb_id",
+        // MusicBrainz (`MusicBrainzTagMapping.applying`): album-level and
+        // track/disc fields, plus `tracknumber`, the alias `track` is
+        // checked against.
+        "album_artist", "tracknumber", "disc",
+        // MusicBrainz identifiers, written only when a lookup includes them.
+        "musicbrainz_trackid", "musicbrainz_albumid",
+        "musicbrainz_releasegroupid", "musicbrainz_artistid",
+    ]
+
     // MARK: - Public API
 
     /// Analyse a media file and return its complete metadata.
@@ -142,8 +199,20 @@ public final class FFmpegProbe: Sendable {
             + "pix_fmt,color_range,color_space,color_transfer,color_primaries,"
             + "bits_per_raw_sample,duration,nb_frames,"
             + "disposition",
-            "-show_entries", "stream_tags=language,title,BPS,BPS-eng,NUMBER_OF_FRAMES",
-            "-show_entries", "format_tags=title,artist,album,date,comment,genre,track,encoder",
+            // `filename` and `mimetype` are an attached picture's own name and
+            // MIME type (Matroska attachments): without them in this list
+            // ffprobe leaves them out, and a Matroska output renamed every
+            // cover (`cover.png`, `cover-3.jpg` — found in the second
+            // independent review of the language policy work). The
+            // attachment's description arrives as `title`.
+            //
+            // `_STATISTICS_WRITING_APP` names the program that wrote a Matroska
+            // file (mkvmerge writes it on every track), used only when the
+            // file's own track list cannot be read — see
+            // `applyingMatroskaFullLanguageTags`.
+            "-show_entries",
+            "stream_tags=language,title,filename,mimetype,BPS,BPS-eng,NUMBER_OF_FRAMES,_STATISTICS_WRITING_APP",
+            "-show_entries", "format_tags=\(Self.formatTagKeys.joined(separator: ","))",
             "-show_entries", "stream_side_data=side_data_type",
             url.path
         ]
@@ -151,7 +220,25 @@ public final class FFmpegProbe: Sendable {
         let jsonOutput = try runFFprobe(arguments: arguments)
 
         // Parse the JSON output into our data model
-        return try parseProbeOutput(jsonData: jsonOutput, fileURL: url)
+        var file = try parseProbeOutput(jsonData: jsonOutput, fileURL: url)
+
+        // Matroska's full language tags, which ffprobe does not read
+        // (TRACK-070 — see `applyingMatroskaFullLanguageTags`).
+        file.streams = Self.applyingMatroskaFullLanguageTags(
+            to: file.streams,
+            fileURL: url,
+            formatName: file.containerFormatName,
+            statisticsWritingApplication: Self.statisticsWritingApplication(in: jsonOutput)
+        )
+        // MOV and MP4: each track's language as Apple's players read it — the
+        // QuickTime number, not ffprobe's label for it, and the full tag
+        // (`elng`) where there is one (see `applyingQuickTimeLanguages`).
+        file.streams = Self.applyingQuickTimeLanguages(
+            to: file.streams,
+            fileURL: url,
+            formatName: file.containerFormatName
+        )
+        return file
     }
 
     // MARK: - FFprobe Execution
@@ -183,6 +270,14 @@ public final class FFmpegProbe: Sendable {
     ///    even though the program would have completed if we
     ///    kept reading. The two-drainer pattern is the standard
     ///    Process pipe-deadlock-avoidance recipe.
+    ///
+    /// And one rule about finishing: **when FFprobe exits by itself, its
+    /// output counts only once both drainers have read to end-of-file.**
+    /// That wait is bounded by the watchdog's own final (SIGKILL)
+    /// deadline, never by a shorter guess, and running out of time is
+    /// `.timeout`, never a partial output. See the comment at the wait
+    /// below for the flat 500 ms wait this replaced, and why it lost
+    /// good output on a busy machine.
     ///
     /// `internal` rather than `private` so the watchdog tests in
     /// the test target (which uses `@testable import
@@ -235,8 +330,13 @@ public final class FFmpegProbe: Sendable {
         // script with a 1-second timeout exits within ~5s wall-
         // clock instead of running the full 30 seconds.
         // -------------------------------------------------------
+        // The watchdog's final deadline. It is also the limit on waiting
+        // for the drainers after FFprobe exits by itself (see "Wait for
+        // the two drainers" below), so that wait adds no new way for a
+        // probe to run longer than the watchdog already allowed.
+        let killDeadline = DispatchTime.now() + timeoutSeconds + 3.0
         let killTimer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
-        killTimer.schedule(deadline: .now() + timeoutSeconds + 3.0, leeway: .milliseconds(50))
+        killTimer.schedule(deadline: killDeadline, leeway: .milliseconds(50))
         killTimer.setEventHandler { [weak process] in
             guard let p = process else { return }
             // SIGKILL escalation, gated on !finished + isRunning under
@@ -302,13 +402,72 @@ public final class FFmpegProbe: Sendable {
         timer.cancel()
         killTimer.cancel()
 
-        // Drainers will see EOF on the now-closed pipes and
-        // signal. Wait briefly so we don't lose their final
-        // bytes; a short ceiling guards against the kernel
-        // taking longer than expected to close pipes after
-        // SIGKILL.
-        _ = stdoutDone.wait(timeout: .now() + .milliseconds(500))
-        _ = stderrDone.wait(timeout: .now() + .milliseconds(500))
+        // -------------------------------------------------------
+        // Wait for the two drainers to reach end-of-file.
+        //
+        // FFPROBE EXITED BY ITSELF: its output is complete only once
+        // both drainers have read to end-of-file, so wait for exactly
+        // that. The wait is bounded by `killDeadline`, the watchdog's
+        // own final deadline, and never by a shorter guess.
+        //
+        // WHAT THIS REPLACED, AND WHY IT WAS WRONG. This used to be a
+        // flat 500 ms per drainer, after which whatever had been read
+        // so far was treated as the whole output. That is a race with
+        // the scheduler, not a property of FFprobe. The drainers run
+        // at `.utility` priority, so on a busy machine they may simply
+        // not get a CPU for half a second after FFprobe has exited. The
+        // probe then threw "FFprobe produced no output" (or a JSON
+        // error, for a half-read answer) for a file FFprobe had read
+        // perfectly well. `EncodingEngine.encode` tolerates a failed
+        // probe, so the job then carried on silently WITHOUT the
+        // source's duration, HDR / Dolby Vision details and tags.
+        //
+        // That is what turned CI red on 2a948bf (#508). On the 3-CPU
+        // macos-15 runner, the second job's probe on one engine failed,
+        // so auto-tagging skipped the file as "nothing could be read".
+        // Both failing tests also ran about a second longer there than
+        // locally, which is these two 500 ms waits running out. (CI
+        // cannot show the error itself: `encode` swallows it.) On a
+        // developer Mac under heavy load, this wait was then seen
+        // running out while a drainer was still working.
+        //
+        // FFmpegProcessController's pipe handlers made it much likelier
+        // straight after an encode. They kept spinning at end-of-file,
+        // at a higher priority than these drainers, right through the
+        // next job's probe. That is fixed in FFmpegProcessController.
+        // But no amount of CPU contention should be able to fail a
+        // probe, so this wait is fixed as well.
+        //
+        // Why the wait still has a limit. A process FFprobe started
+        // (for example a wrapper script's leftover background child)
+        // can hold the pipe open after FFprobe itself has gone, and
+        // then end-of-file never comes. Running out of time is reported
+        // as `.timeout` below, never as success with part of an output.
+        //
+        // THE WATCHDOG OR THE BYTE CAP ENDED THE RUN: the output is
+        // thrown away regardless, so keep the old short grace. This
+        // matters. A killed shell script's own child (the `sleep` in
+        // FFmpegProbeWatchdogTests) keeps the pipe open, and waiting
+        // for it would add its whole run time to an error that is
+        // already known. `timedOut` cannot change after `markFinished`
+        // above. `capExceededStream` still can: when an over-sized
+        // output's last part is still in the pipe as FFprobe exits, a
+        // drainer trips the cap while reading it. That drainer then
+        // stops and signals, so the wait ends, and the classification
+        // below re-reads the flag and reports the cap.
+        // -------------------------------------------------------
+        let drainersFinished: Bool
+        if state.timedOut || state.capExceededStream != nil {
+            _ = stdoutDone.wait(timeout: .now() + .milliseconds(500))
+            _ = stderrDone.wait(timeout: .now() + .milliseconds(500))
+            // Never read: on this path the cap or watchdog error below
+            // is always thrown first.
+            drainersFinished = false
+        } else {
+            let stdoutFinished = stdoutDone.wait(timeout: killDeadline) == .success
+            let stderrFinished = stderrDone.wait(timeout: killDeadline) == .success
+            drainersFinished = stdoutFinished && stderrFinished
+        }
 
         // -------------------------------------------------------
         // Classify the result.
@@ -322,6 +481,13 @@ public final class FFmpegProbe: Sendable {
             throw FFmpegProbeError.bufferLimitExceeded(stream: stream, byteCap: byteCap)
         }
         if state.timedOut {
+            throw FFmpegProbeError.timeout(seconds: timeoutSeconds)
+        }
+        // FFprobe exited, but its output did not finish arriving before
+        // the watchdog's final deadline: something still holds the pipe
+        // open. What has been read so far may be a fragment, and a
+        // fragment must never be parsed as if it were the whole answer.
+        guard drainersFinished else {
             throw FFmpegProbeError.timeout(seconds: timeoutSeconds)
         }
 
@@ -562,13 +728,33 @@ public final class FFmpegProbe: Sendable {
         // file could embed control codes; the sanitiser is
         // idempotent so the legitimate case is unchanged.
         let tags = dict["tags"] as? [String: Any] ?? [:]
-        let language = (tags["language"] as? String).map(MetadataSanitizer.sanitize)
         let title = (tags["title"] as? String).map(MetadataSanitizer.sanitize)
 
-        // Parse disposition (default, forced, etc.)
-        let disposition = dict["disposition"] as? [String: Any] ?? [:]
-        let isDefault = (disposition["default"] as? Int) == 1
-        let isForced = (disposition["forced"] as? Int) == 1
+        // Language (language policy LANG-002): ffprobe reports the file's own
+        // value — for Matroska the old `Language` field (ffmpeg 9.0.1 does not
+        // read `LanguageBCP47`), for MP4 the `mdhd` code, i.e. usually an old
+        // three-letter code such as `eng` or `ger`. It goes through the
+        // policy's reader, NOT straight into the stream: `eng` → `en`,
+        // `ger`/`deu` → `de`, `fre-ca` → `fr-CA`. A value it cannot recognise
+        // is stored as `und` with the text kept, never guessed (COMPAT-040).
+        // Sanitised first, so the kept text is safe to show.
+        let languageText = (tags["language"] as? String).map(MetadataSanitizer.sanitize)
+        let languageReading = languageText.map { TrackLanguage.read(fileValue: $0) }
+
+        // Every disposition, not just default/forced (TRACK-010/040): the
+        // original-language marker, commentary, SDH/captions, audio
+        // description and text descriptions used to be dropped here, so a
+        // re-encode lost them.
+        let disposition = StreamDisposition(ffprobe: dict["disposition"] as? [String: Any] ?? [:])
+        let isDefault = disposition.isDefault
+
+        // An attached picture's own file name and MIME type (Matroska
+        // attachments carry both), kept so a Matroska output can attach it
+        // again under the same name — see `AttachedPictures`. Sanitised like
+        // the title: both come straight from the file.
+        let attachmentFileName = (tags["filename"] as? String).map(MetadataSanitizer.sanitize)
+        let attachmentMimeType = (tags["mimetype"] as? String).map(MetadataSanitizer.sanitize)
+        let isForced = disposition.isForced
 
         // Video-specific parsing
         var width: Int?
@@ -672,10 +858,17 @@ public final class FFmpegProbe: Sendable {
             codecLongName: codecLongName,
             bitrate: bitrate,
             duration: duration,
-            language: language,
+            language: languageReading?.language,
+            unrecognisedLanguage: languageReading?.unrecognised,
+            // The text itself, which is what ffmpeg copies (see
+            // `MediaStream.languageAsStored`).
+            languageAsStored: languageText,
             title: title,
             isDefault: isDefault,
             isForced: isForced,
+            disposition: disposition,
+            attachmentFileName: attachmentFileName,
+            attachmentMimeType: attachmentMimeType,
             width: width,
             height: height,
             frameRate: frameRate,
@@ -887,6 +1080,231 @@ public final class FFmpegProbe: Sendable {
         case "eia_608": return .cc608
         case "cc_dec": return .cc708
         default: return nil
+        }
+    }
+}
+
+// MARK: - Matroska's full language tags (TRACK-070)
+
+extension FFmpegProbe {
+
+    /// What a track's full language tag field says — Matroska's
+    /// `LanguageBCP47` or a MOV / MP4 `elng` box, as the track-list reader
+    /// gave it.
+    enum FullLanguageTagReading: Equatable {
+        /// No full tag (none, or empty).
+        case absent
+        /// A real, well-formed language tag: its canonical form.
+        case tag(String)
+        /// A full tag that must NOT be used, and why.
+        case ignored(IgnoredFullLanguageTag)
+    }
+
+    /// Reads a full language tag field. It is used only when the language
+    /// policy's reader reads it as a real, well-formed tag; anything else —
+    /// not a tag (`en_GB!x?a12`), or text holding control characters, which
+    /// is damage — is IGNORED, never read as "not known" over a valid old
+    /// field (COMPAT-030). Until the stand-in review of round 5 such a tag
+    /// replaced the old field's language: a track whose old field said `eng`
+    /// and whose full tag was damaged came out with the damaged text, noted
+    /// "kept as the source had it", while MKVToolNix and Apple's AVFoundation
+    /// both read the source as English.
+    ///
+    /// A tag longer than the reader reads (`tooLong`) is ignored too —
+    /// refused, never cut: a cut tag is a different, valid one. Until the
+    /// stand-in review of round 5 it was cut to 64 characters and written.
+    static func fullLanguageTag(_ text: String?, tooLong: Bool = false) -> FullLanguageTagReading {
+        if tooLong { return .ignored(.tooLong(maximumBytes: TrackListText.maximumBytes)) }
+        guard let text, !text.isEmpty else { return .absent }
+        let clean = MetadataSanitizer.sanitize(text)
+        guard clean == text else {
+            // Shown with each character the sanitiser removes as "�", so the
+            // note never quotes damaged text as if it were a real tag.
+            let shown = String(String.UnicodeScalarView(text.unicodeScalars.map {
+                MetadataSanitizer.sanitize(String($0)).isEmpty ? "\u{FFFD}" : $0
+            }))
+            return .ignored(.notATag(shown))
+        }
+        let reading = TrackLanguage.read(fileValue: clean)
+        guard reading.unrecognised == nil else { return .ignored(.notATag(clean)) }
+        return .tag(reading.language)
+    }
+
+    /// The program that wrote the file, as ffprobe's Matroska statistics tag
+    /// names it (`_STATISTICS_WRITING_APP`, which mkvmerge writes on every
+    /// track), or `nil`. Sanitised: it comes straight from the file.
+    static func statisticsWritingApplication(in jsonData: Data) -> String? {
+        guard let json = try? JSONSerialization.jsonObject(with: jsonData) as? [String: Any],
+              let streams = json["streams"] as? [[String: Any]] else { return nil }
+        for stream in streams {
+            if let value = (stream["tags"] as? [String: Any])?["_STATISTICS_WRITING_APP"] as? String, !value.isEmpty {
+                return MetadataSanitizer.sanitize(value)
+            }
+        }
+        return nil
+    }
+
+    /// `streams` with each Matroska / WebM track's language taken from its
+    /// FULL tag (`LanguageBCP47`) where the file has one — the language
+    /// policy's rule: a reader MUST ignore the old three-letter field when
+    /// the full tag is present (TRACK-070). ffprobe reads only the old field
+    /// (ffmpeg 9.0.1), so a file made by mkvmerge probed as `chi` for
+    /// Cantonese and `fre` for Canadian French (found in the second
+    /// independent review). The old field's text stays in
+    /// `languageAsStored`, because that is what ffmpeg copies — or, where
+    /// ffprobe gave no text (the old field says `und`), an EMPTY text:
+    /// ffmpeg then copies nothing.
+    ///
+    /// When the file's track list cannot be read or matched to ffprobe's
+    /// streams (`MatroskaTrackList`), nothing is changed — but if the file's
+    /// writer may have written full tags (anything but ffmpeg's own writer,
+    /// or no writer named), each track with a language is marked
+    /// `languageFullTagUnknown`: the job's notes then say a fuller language
+    /// may have been lost, and no automatic title is made from the old code.
+    ///
+    /// Not a Matroska / WebM file (`formatName`): unchanged.
+    static func applyingMatroskaFullLanguageTags(
+        to streams: [MediaStream],
+        fileURL: URL,
+        formatName: String?,
+        statisticsWritingApplication: String?
+    ) -> [MediaStream] {
+        guard let formatName, formatName.contains("matroska") || formatName.contains("webm") else { return streams }
+        let list = MatroskaTrackList.read(url: fileURL)
+        if let matched = list?.streamsMatched(to: streams) {
+            return streams.map { stream in
+                guard let track = matched[stream.streamIndex] else { return stream }
+                var updated = stream
+                switch fullLanguageTag(track.languageBCP47, tooLong: track.languageBCP47TooLong) {
+                case .absent:
+                    return stream
+                case .ignored(let why):
+                    // Not a language tag: the old field's reading stands.
+                    updated.ignoredFullLanguageTag = why
+                    return updated
+                case .tag(let language):
+                    updated.language = language
+                    updated.unrecognisedLanguage = nil
+                }
+                // ffprobe gave no text for the old field: it said `und`,
+                // which ffprobe hides — mkvmerge writes `und` there for a
+                // language with no ISO 639-2 code (`abq`, `pnb`) and for
+                // `und-Latn`, `und-419`, `und-x-foo`. So ffmpeg copies
+                // NOTHING, and that is recorded as an EMPTY text, not left
+                // as `nil` (which would mean "not known — take `language`
+                // as the text"). Until the fourth independent review it was
+                // left as `nil`, so the converter took ffmpeg to copy `abq`
+                // and noted "kept as the source had it" while the output
+                // held no language at all.
+                if updated.languageAsStored == nil { updated.languageAsStored = "" }
+                return updated
+            }
+        }
+        let writer = list?.writingApplication ?? statisticsWritingApplication
+        guard MatroskaTrackList.mayHoldFullLanguageTags(writtenBy: writer) else { return streams }
+        return markingFullLanguageUnknown(streams)
+    }
+
+    /// `streams` with every real track (video, audio, subtitles — not cover
+    /// art) marked `languageFullTagUnknown`: the file's own track list could
+    /// not be read or matched, so a fuller language it records could not be
+    /// read either. The job's notes then say so, and no automatic title is
+    /// made from the old field's code.
+    static func markingFullLanguageUnknown(_ streams: [MediaStream]) -> [MediaStream] {
+        streams.map { stream in
+            guard stream.streamType == .video || stream.streamType == .audio || stream.streamType == .subtitle,
+                  stream.disposition?.isAttachedPicture != true else { return stream }
+            var updated = stream
+            updated.languageFullTagUnknown = true
+            return updated
+        }
+    }
+}
+
+// MARK: - MOV and MP4 track languages, as Apple's players read them (TRACK-070)
+
+extension FFmpegProbe {
+
+    /// `streams` with each MOV / MP4 track's language read as Apple's players
+    /// read it, from the file's own track list (`QuickTimeTrackList`):
+    ///
+    /// * a full tag in the track's `elng` box wins over its old field, as
+    ///   Matroska's `LanguageBCP47` does (TRACK-070) — Apple's own writer
+    ///   stores `zh-Hant` there beside a plain `zho`;
+    /// * otherwise, in a QuickTime movie (`QuickTimeTrackList
+    ///   .isQuickTimeFile`), an old Macintosh language NUMBER is read as
+    ///   Apple's players read it (`TrackLanguage.quickTimeLanguage(number:
+    ///   label:)`): 19 `chi` is `zh-Hant`, 33 `chi` is `zh-Hans`, 5 `sve` is
+    ///   `sv` — and 34, which ffprobe gives no text for, is `nl`;
+    /// * in any other MP4 such a number is read as Apple's players read it
+    ///   THERE — as packed letters that are no language (2 is "``b", not
+    ///   German; 0 is `und`), or the extended tag AVFoundation still gives
+    ///   for nine numbers (`TrackLanguage.mp4Reading(ofNumber:)`);
+    /// * three packed letters (an MP4's `chi`, an Apple-written MOV's `aze`)
+    ///   are left as ffprobe read them — they mean exactly what they say.
+    ///
+    /// ffprobe's text stays in `languageAsStored`, because that is what
+    /// ffmpeg copies (an empty text when ffprobe gave none: ffmpeg copies
+    /// nothing). The fourth independent review found a MOV's
+    /// Traditional-Chinese `chi` read as plain Chinese, so a MOV-to-MOV remux
+    /// stored no language, and a MOV's Swedish `sve` read as Serili.
+    ///
+    /// When the track list cannot be read or matched to ffprobe's streams,
+    /// ffprobe's readings stand — and every real track is marked
+    /// `languageFullTagUnknown`, so the job's notes say the source may
+    /// record a fuller language that could not be read (as for Matroska).
+    /// Until the stand-in review of round 5 nothing was said: a MOV whose
+    /// list could not be read had its Traditional-Chinese track (number 19)
+    /// read as plain Chinese from ffprobe's `chi`, and the note gave only
+    /// that reading. Not a MOV / MP4 file (`formatName`): unchanged.
+    static func applyingQuickTimeLanguages(to streams: [MediaStream], fileURL: URL, formatName: String?) -> [MediaStream] {
+        guard let formatName, formatName.contains("mov") || formatName.contains("mp4") else { return streams }
+        guard let list = QuickTimeTrackList.read(url: fileURL), let matched = list.streamsMatched(to: streams) else {
+            return markingFullLanguageUnknown(streams)
+        }
+        return streams.map { stream in
+            guard let track = matched[stream.streamIndex] else { return stream }
+            var updated = stream
+            switch fullLanguageTag(track.extendedLanguage, tooLong: track.extendedLanguageTooLong) {
+            case .absent:
+                break
+            case .ignored(let why):
+                // Not a language tag: read the number, as if there were no
+                // `elng` (Apple's AVFoundation still reports the old code).
+                updated.ignoredFullLanguageTag = why
+            case .tag(let language):
+                updated.language = language
+                updated.unrecognisedLanguage = nil
+                if updated.languageAsStored == nil { updated.languageAsStored = "" }
+                return updated
+            }
+            // ffprobe's text must be ffmpeg's label for the number — `""`
+            // where it has none (34, 58, 139–151, which Apple's players
+            // still read as a language in a MOV): the check that the track
+            // and the stream really are the same.
+            guard track.hasMacintoshLanguageNumber, let number = track.languageCode else { return updated }
+            let label = stream.languageAsStored ?? ""
+            let reading: TrackLanguage.Reading
+            if list.isQuickTimeFile {
+                // A QuickTime movie: the Macintosh language.
+                guard let meaning = TrackLanguage.quickTimeLanguage(number: number, label: label) else { return updated }
+                reading = TrackLanguage.Reading(language: meaning, unrecognised: nil)
+            } else {
+                // Any other MP4: as Apple's players read it there — packed
+                // letters, not a Macintosh language (`mp4Reading(ofNumber:)`).
+                guard label == TrackLanguage.quickTimeLabel(ofNumber: number),
+                      let read = TrackLanguage.mp4Reading(ofNumber: number) else { return updated }
+                reading = read
+            }
+            updated.language = reading.language
+            updated.unrecognisedLanguage = reading.unrecognised
+            // Only a QuickTime movie's number is a Macintosh language (see
+            // `MediaStream.languageFromQuickTimeNumber`).
+            if list.isQuickTimeFile { updated.languageFromQuickTimeNumber = true }
+            // A number ffmpeg has no label for: ffprobe gave no text, so
+            // ffmpeg copies NOTHING (see `MediaStream.languageAsStored`).
+            if updated.languageAsStored == nil { updated.languageAsStored = "" }
+            return updated
         }
     }
 }

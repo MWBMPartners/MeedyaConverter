@@ -30,8 +30,8 @@ This document covers packaging, release, signing, and CI/CD configuration for Me
 
 | Configuration | Flag | Bundle ID | Features |
 |--------------|------|-----------|----------|
-| **Direct Distribution** | (default) | `Ltd.MWBMpartners.MeedyaConverter` | Hardened runtime, system FFmpeg via Process, Sparkle updates, full disk access |
-| **App Store** | `-Xswiftc -DAPP_STORE` | `Ltd.MWBMpartners.MeedyaConverter.Lite` | App Sandbox, FFmpegKit (embedded), no Sparkle, no subprocess calls |
+| **Direct Distribution** | (default) | `com.MeedyaSuite.MeedyaConverter` | Hardened runtime, system FFmpeg via Process, Sparkle updates, full disk access |
+| **App Store** | `-Xswiftc -DAPP_STORE` | `com.MeedyaSuite.MeedyaConverter.Lite` | App Sandbox, FFmpegKit (embedded), no Sparkle, no subprocess calls |
 
 ```bash
 # Direct distribution build (single-arch, matches your local Mac)
@@ -61,13 +61,13 @@ development.
 
 | Platform | Bundle ID | Notes |
 |----------|-----------|-------|
-| Apple App Store | `Ltd.MWBMpartners.MeedyaConverter.Lite` | Sandboxed, reduced features |
-| Apple Direct | `Ltd.MWBMpartners.MeedyaConverter` | Full features, hardened runtime |
-| Windows | `Ltd.MWBMpartners.MeedyaConverter` | Shares direct distribution ID |
-| Linux | `Ltd.MWBMpartners.MeedyaConverter` | Shares direct distribution ID |
+| Apple App Store | `com.MeedyaSuite.MeedyaConverter.Lite` | Sandboxed, reduced features |
+| Apple Direct | `com.MeedyaSuite.MeedyaConverter` | Full features, hardened runtime |
+| Windows | `com.MeedyaSuite.MeedyaConverter` | Shares direct distribution ID |
+| Linux | `com.MeedyaSuite.MeedyaConverter` | Shares direct distribution ID |
 
 **App Group** (shared data between App Store and Direct builds):
-`group.Ltd.MWBMpartners.MeedyaConverter`
+`group.com.MeedyaSuite.MeedyaConverter`
 
 ---
 
@@ -292,14 +292,14 @@ xcrun altool --upload-app \
 Before the first TestFlight submission:
 
 1. Create the app record in App Store Connect:
-   - Bundle ID: `Ltd.MWBMpartners.MeedyaConverter.Lite`
+   - Bundle ID: `com.MeedyaSuite.MeedyaConverter.Lite`
    - Platform: macOS
    - Name: MeedyaConverter
    - SKU: `meedyaconverter-lite`
    
 2. Register the bundle ID in the Apple Developer Portal:
    - Go to developer.apple.com > Certificates, IDs & Profiles > Identifiers
-   - Click + and register `Ltd.MWBMpartners.MeedyaConverter.Lite`
+   - Click + and register `com.MeedyaSuite.MeedyaConverter.Lite`
 
 ---
 
@@ -429,6 +429,26 @@ All tools are checked for updates via `ToolUpdateChecker` which queries GitHub R
 | **Dev Build** | `dev-build.yml` | Manual dispatch + push to alpha | Signed .app/DMG/CLI artefacts for internal testing, pre-TestFlight |
 | **Production Release** | `release.yml` | Push `v*` tag | Universal build, sign, notarize, staple, DMG + CLI tarball, GitHub Release |
 | **TestFlight** | `testflight.yml` | Manual + beta/RC tags (currently `disabled_manually`, see #392) | App Store build, upload |
+
+**Resource bundles that must ship.** SwiftPM puts each target's resources in a
+separate bundle beside the binary, and the hand-built `.app` and CLI archives
+must copy them in. There are two: `MeedyaConverter_MeedyaConverterCore.bundle`
+(app assets, Help, the AppleScript definition) and, since the language policy
+work, `MeedyaConverter_MediaLanguagePolicy.bundle` (the language policy's
+reference data — docs/standards/MWBM-MEDIA-LANG.lock). `release.yml`,
+`dev-build.yml` and `testflight.yml` copy both into `Contents/Resources`, and
+`release.yml`, `dev-build.yml` and `beta-alpha.yml` put the policy bundle next
+to the `meedya-convert` binary in its archive; each step fails the build if the
+bundle is missing. `beta-alpha.yml` also checks for it right after the build,
+BEFORE it pushes the release tag, so a missing bundle cannot leave a pushed tag
+with no release. The code finds the policy bundle itself and reports a plain
+error if it is absent (on standard error, and in the app's Activity Log) — it
+never uses `Bundle.module`, whose generated accessor stops the program when
+the bundle is missing. (`make bundle` does not copy either bundle yet — listed
+as a follow-up in `.claude/HANDOFF.md`.)
+
+The CI job also runs `python3 scripts/media-lang/check_copies.py` early, which
+checks the language policy copies against their master in MeedyaSuite-core.
 
 ---
 

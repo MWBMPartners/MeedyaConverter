@@ -35,8 +35,24 @@ public struct BundledTool: Codable, Sendable, Identifiable {
     /// Description of what the tool does.
     public var description: String
 
-    /// License type (e.g., "MIT", "GPLv2", "Apache-2.0").
+    /// License type as an SPDX identifier where possible (e.g. `"MIT"`,
+    /// `"MPL-2.0"`, `"LGPL-2.1-or-later"`, `"GPL-2.0-or-later"`).
     public var license: String
+
+    /// Whether `license` is a member of the GPL copyleft family (GPL, but
+    /// **not** the weaker LGPL).
+    ///
+    /// This is the single predicate the App-Store-exclusion guard relies on
+    /// (issue #494 / DR-0001): a GPL-family tool may ship only in the Direct
+    /// distribution `.dmg`, never in an App Store bundle. The match is on the
+    /// SPDX form — `GPL-2.0-only`, `GPL-3.0-or-later`, and the bare legacy
+    /// `GPL` all qualify; `LGPL-*` deliberately does not, because it starts
+    /// with `L`. Normalise `license` to its SPDX id when adding a tool so this
+    /// predicate stays reliable rather than depending on free-text spelling.
+    public var isGPLFamily: Bool {
+        let upper = license.uppercased()
+        return upper == "GPL" || upper.hasPrefix("GPL-") || upper.hasPrefix("GPLV")
+    }
 
     public init(
         id: String,
@@ -134,7 +150,7 @@ public struct ToolBundleManifest: Codable, Sendable {
                 lastUpdated: "2026-04-01",
                 binaryName: "fpcalc",
                 description: "Audio fingerprint generation for AcoustID lookup",
-                license: "LGPL-2.1"
+                license: "LGPL-2.1-or-later"
             ),
             BundledTool(
                 id: "hdr10plus_tool",
@@ -156,10 +172,61 @@ public struct ToolBundleManifest: Codable, Sendable {
                 description: "Tone-map subtitle colours for HDR→SDR conversions, preserving readability",
                 license: "MIT"
             ),
+            BundledTool(
+                id: "vtracer",
+                name: "VTracer",
+                version: "1.0.0-alpha.4",
+                sourceURL: "https://github.com/visioncortex/vtracer",
+                lastUpdated: "2026-09-03",
+                binaryName: "vtracer",
+                description: "Raster → SVG colour tracing (colour-quantised and photorealistic modes)",
+                // Upstream is dual-licensed "MIT OR Apache-2.0"; MIT is the LICENSE
+                // file at the repo root. Not GPL-family → ships in every distribution.
+                license: "MIT"
+            ),
         ],
         schemaVersion: 1,
         generatedDate: "2026-04-01"
     )
+
+    // MARK: - Direct-only manifest (issue #494 / DR-0001)
+
+    /// GPL-family tools that ship ONLY in the Direct `.dmg`. Kept out of
+    /// `defaultManifest` so `test_toolBundleManifest_defaultManifestIsAppStoreSafe`
+    /// stays the tripwire it was designed to be. First occupant: potrace (#473).
+    public static let directOnlyManifest = ToolBundleManifest(
+        tools: [
+            BundledTool(
+                id: "potrace",
+                name: "potrace",
+                version: "1.16",
+                sourceURL: "https://potrace.sourceforge.net/",
+                lastUpdated: "2026-09-03",
+                binaryName: "potrace",
+                description: "Bitmap → SVG outline / monochrome tracing (invoked as a separate process; never linked)",
+                license: "GPL-2.0-or-later"
+            ),
+        ],
+        schemaVersion: 1,
+        generatedDate: "2026-09-03"
+    )
+
+    /// The manifest describing what THIS build actually bundles. App Store
+    /// builds (`-DAPP_STORE`, testflight.yml/dev-build.yml) get `defaultManifest`
+    /// only; every other build also carries `directOnlyManifest`. `#if APP_STORE`
+    /// is the gate because it is the only build-type flag the pipelines set —
+    /// release.yml keeps `DIRECT` unset (Sparkle), see release.yml:264.
+    public static var activeManifest: ToolBundleManifest {
+        #if APP_STORE
+        return defaultManifest
+        #else
+        return ToolBundleManifest(
+            tools: defaultManifest.tools + directOnlyManifest.tools,
+            schemaVersion: defaultManifest.schemaVersion,
+            generatedDate: defaultManifest.generatedDate
+        )
+        #endif
+    }
 
     // MARK: - Lookup
 
@@ -177,6 +244,29 @@ public struct ToolBundleManifest: Codable, Sendable {
     /// - Returns: The bundled tool info, or nil.
     public func tool(binaryName: String) -> BundledTool? {
         tools.first { $0.binaryName == binaryName }
+    }
+
+    // MARK: - App Store Exclusion (issue #494 / DR-0001)
+
+    /// The tools in this manifest that carry a GPL-family licence.
+    ///
+    /// These must never reach an App Store bundle. They are App-Store-excluded
+    /// on two independent grounds: the GPL is incompatible with the App Store
+    /// terms, and the optical-disc features they exist for cannot function in
+    /// the App Sandbox anyway (no raw-device entitlement). See DR-0001.
+    public var gplTools: [BundledTool] {
+        tools.filter(\.isGPLFamily)
+    }
+
+    /// Whether this manifest is safe to ship in an App Store build.
+    ///
+    /// `defaultManifest` describes tools bundled in **every** distribution, so
+    /// it must contain no GPL-family tool. Direct-only GPL tools live in
+    /// `directOnlyManifest`; `activeManifest` merges them in except under
+    /// `#if APP_STORE`. `verify-no-gpl-in-appstore.sh` is the second line of
+    /// defence, run against the assembled bundle.
+    public var isAppStoreSafe: Bool {
+        gplTools.isEmpty
     }
 
     // MARK: - Update Checking

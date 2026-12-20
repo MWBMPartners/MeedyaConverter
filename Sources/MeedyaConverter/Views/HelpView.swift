@@ -305,6 +305,12 @@ enum HelpTopicRegistry {
             summary: "Convert vector artwork and rasterise for delivery.",
             sortOrder: 70
         ),
+        "disc-tools.md": Metadata(
+            title: "Disc Tools",
+            systemImage: "opticaldisc",
+            summary: "Identify discs, rip with MakeMKV, and contribute to MeedyaDB.",
+            sortOrder: 75
+        ),
         "render-farm.md": Metadata(
             title: "Render Farm",
             systemImage: "server.rack",
@@ -317,6 +323,12 @@ enum HelpTopicRegistry {
             summary: "Command-line usage for the meedya-convert tool.",
             sortOrder: 90
         ),
+        "applescript-scripting.md": Metadata(
+            title: "AppleScript & JXA",
+            systemImage: "applescript",
+            summary: "Automate encoding from AppleScript, JXA, or osascript.",
+            sortOrder: 95
+        ),
         "faq.md": Metadata(
             title: "FAQ",
             systemImage: "questionmark.circle",
@@ -328,6 +340,12 @@ enum HelpTopicRegistry {
             systemImage: "wrench.and.screwdriver",
             summary: "Solutions for common issues.",
             sortOrder: 110
+        ),
+        "settings-transfer.md": Metadata(
+            title: "Settings: Import & Export",
+            systemImage: "square.and.arrow.up.on.square",
+            summary: "Move your preferences, connections and profiles to another Mac — never a password or key.",
+            sortOrder: 115
         ),
         "updates.md": Metadata(
             title: "Updates",

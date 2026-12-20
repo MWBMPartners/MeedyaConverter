@@ -12,9 +12,11 @@ MeedyaConverter supports 16+ video codecs, 30+ audio codecs, 25+ container forma
 
 | Section | Description |
 | ------- | ----------- |
+| [Preservation and Track Relationships](MP4-Remux-Preservation-Plan.md) | Proposed development requirements for lossless assembly, metadata/Kodi, stereo/HDR, fallback relationships and verification |
 | [Getting Started](Getting-Started) | Installation, first encode, basic workflow |
 | [User Guide](User-Guide) | Profiles, HDR, containers, streaming, pipelines, scheduling, and all features |
 | [CLI Reference](CLI-Reference) | `meedya-convert` commands, options, batch scripting |
+| [Disc Tools](Disc-Tools) | Identifying discs, the optional MakeMKV backend, contributing to MeedyaDB |
 | [Architecture](Architecture) | System design, modules, data flow |
 | [Building from Source](Building-from-Source) | Prerequisites, clone, build, test, conditional builds |
 | [Contributing](../CONTRIBUTING.md) | Code style, PR process, branch strategy, linting |
@@ -48,23 +50,39 @@ MeedyaConverter supports 16+ video codecs, 30+ audio codecs, 25+ container forma
 
 ### Advanced Features
 
-- Encoding pipelines with multi-step chained operations
-- Scheduled encoding with cron-like timing
+- Encoding pipelines — build multi-step chains in the Pipeline Editor (see note below)
+- Scheduled encoding (one-time, or recurring at a fixed daily/weekly interval)
 - Conditional encoding rules (if source matches criteria, apply settings)
 - Post-encode actions (move, rename, upload, notify)
 - Watch folder monitoring for automatic encoding
-- Scene detection and chapter generation
+- Scene detection and chapter generation (chapters export; not yet attachable to a job — see note below)
 - Audio normalization presets (EBU R128, ReplayGain)
 - Smart profile suggestions based on source analysis
 - FFmpeg command preview before encoding
 - A/B quality comparison with frame extraction
 - Bitrate heatmap and audio waveform visualisation
 - File size estimation before encoding
-- Filename templates for batch output naming
-- VMAF/SSIM quality metrics
-- AI upscaling (experimental)
-- Content-aware encoding analysis
-- DCP (Digital Cinema Package) creation
+- Filename templates for GUI encode output naming
+- Settings export and import — move your preferences, connections and your
+  own encoding profiles to another Mac, in the app or from the command line;
+  a password, key, token, webhook address or hook is never written to the
+  file (#506)
+
+> **Not yet reachable from the app.** Three more capabilities exist as
+> backend code with no UI or CLI entry point: `ContentAnalyzer`
+> (complexity/grain analysis), `AIUpscaler` (three Real-ESRGAN-based
+> models), and `DCPGenerator` (Digital Cinema Package creation). None has
+> a caller anywhere in `Sources/MeedyaConverter/`. VMAF/SSIM/PSNR quality
+> metrics, by contrast, **are** reachable, via the Quality Metrics view.
+>
+> **Pipelines are a builder, not yet an automated workflow.** The
+> Pipeline Editor lets you assemble and reorder steps, but nothing in the
+> app executes a saved pipeline, and its own Save action has no handler
+> wired up — a pipeline is discarded when you close the editor.
+>
+> **Scene detection's "Apply to Job" is permanently disabled** —
+> `EncodingJobConfig` has no field for attaching external chapter
+> metadata. Export the chapters file and inject it manually instead.
 
 ### Monetisation and Licensing
 
@@ -89,9 +107,38 @@ MeedyaConverter supports 16+ video codecs, 30+ audio codecs, 25+ container forma
 
 ### Metadata
 
-- MusicBrainz, TMDB, TVDB, Discogs, FanArt.tv integration
-- Auto-tagging from metadata providers
-- Audio fingerprinting
+- Manual metadata tag editing, written through ffmpeg
+- Per-stream metadata overrides (title, language, disposition)
+- Kodi/Plex/Jellyfin naming templates and NFO sidecar path generation
+- **Automatic tagging while converting** (opt-in, off by default): films via
+  TMDB, music via MusicBrainz, missing tags only (#508)
+
+> **Partially available.** Online metadata *lookup* works for **MusicBrainz**
+> (keyless, for music) and **TMDB** (for films, using a key you add in Settings ›
+> Metadata). The Metadata Tag Editor's "Look Up…" button picks the right one for
+> the file — MusicBrainz for music, TMDB for video — and applies the chosen match
+> to the tag table. TMDB accepts either credential it issues: the short API key
+> or the long read access token.
+>
+> **Since #508, the same two lookups also run automatically**, without a click:
+> Settings › Metadata's "Tag files automatically while converting" switch (off
+> by default) looks each file up during a real encode from the queue (including
+> watch folders and scheduled jobs) or AppleScript, and adds only the tags the
+> file is missing — never renaming it, never replacing a tag it already has. A
+> lookup is capped at about 30 seconds and never fails the encode. The
+> `meedya-convert` CLI and encoding pipelines don't tag, because their
+> `EncodingEngine` is never given a settings source.
+>
+> The remaining **keyed** providers — TheTVDB, Discogs, FanArt.tv, OMDb,
+> OpenSubtitles — still only build request URLs and have no key field, because a
+> key box for a provider nothing calls would be a control that does nothing. They
+> will appear as each one starts working. TMDB covers films only for now: TMDB
+> reports a single running time for a film but a list of episode lengths for a
+> series, which needs its own handling — so TV episodes are not looked up at all
+> yet, on either path. Audio fingerprinting (`AudioFingerprinter`) has no
+> caller anywhere and remains a follow-up; `AutoTagger` itself now has a real
+> one — see above. Renaming the output file and embedding artwork are also
+> follow-ups, not part of #508. Tracked in #205 / #467 / #493 / #508.
 
 ---
 

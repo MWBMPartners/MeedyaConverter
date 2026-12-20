@@ -17,9 +17,16 @@ name: CI Build & Test
 # ---------------------------------------------------------------------------
 # This workflow runs on:
 #   - Direct pushes to main, beta, or alpha branches
-#   - Pull requests targeting any of those branches
-# This ensures that both feature branches (via PRs) and direct commits are
-# validated before code lands on a release-track branch.
+#   - Direct pushes to any wip/** working branch
+#   - Pull requests targeting main, beta, or alpha
+#
+# The wip/** trigger exists because this project deliberately avoids PR
+# stacking (standing task W9): all work accumulates on a single long-lived
+# working branch (currently wip/alpha-consolidation) that is merged to alpha
+# via ONE pull request at the end. Without a push trigger for that branch,
+# every commit between merges would be completely unverified -- which is
+# exactly what happened after PR #472 merged. Building and testing each push
+# to wip/** restores a continuous correctness gate without opening a PR.
 # ---------------------------------------------------------------------------
 on:
   push:
@@ -27,11 +34,14 @@ on:
       - main
       - beta
       - alpha
+      - release-candidate
+      - 'wip/**'
   pull_request:
     branches:
       - main
       - beta
       - alpha
+      - release-candidate
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -82,7 +92,7 @@ jobs:
       # dependencies and git-based version info is available.
       # ---------------------------------------------------------------------
       - name: Checkout repository
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # ---------------------------------------------------------------------
       # Step 2: Verify Swift version
@@ -92,6 +102,28 @@ jobs:
       # ---------------------------------------------------------------------
       - name: Verify Swift version
         run: swift --version
+
+      # ---------------------------------------------------------------------
+      # Step 3: Check the language policy copies (MWBM-MEDIA-LANG)
+      # ---------------------------------------------------------------------
+      # This repository keeps exact copies of the shared language policy
+      # (docs/standards/media-language-bcp47-policy.md), its test cases
+      # (Tests/Fixtures/MediaLanguage/) and its reference data (bundled by the
+      # MediaLanguagePolicy target). The checker fails if a copy was edited
+      # here, if the lock leaves a file out, or if the pinned commit is not
+      # part of MeedyaSuite-core's own history or its files differ from the
+      # copies (it downloads them). MeedyaSuite-core is PRIVATE, so the
+      # repository's own token cannot see it and GitHub answers "not found":
+      # the step reads it with the read-only secret MEEDYASUITE_CORE_READ_TOKEN
+      # (the same secret MeedyaDL uses; it needs read access to
+      # MWBMPartners/MeedyaSuite-core only). A lookup that cannot be made FAILS
+      # the step; it never passes silently. Runs early because it is quick and
+      # needs nothing built.
+      # ---------------------------------------------------------------------
+      - name: Check language policy copies (MWBM-MEDIA-LANG)
+        env:
+          GITHUB_TOKEN: ${{ secrets.MEEDYASUITE_CORE_READ_TOKEN }}
+        run: python3 scripts/media-lang/check_copies.py
 
       # ---------------------------------------------------------------------
       # Step 4: Cache Swift Package Manager dependencies
@@ -106,7 +138,7 @@ jobs:
       # dependencies have changed.
       # ---------------------------------------------------------------------
       - name: Cache SPM dependencies
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: .build
           key: ${{ runner.os }}-spm-${{ hashFiles('Package.swift', 'Package.resolved') }}
@@ -135,12 +167,41 @@ jobs:
         run: swift build
 
       # ---------------------------------------------------------------------
+      # Step 6b: Install the media tools the real-tool tests need
+      # ---------------------------------------------------------------------
+      # ContainerLanguageToolTests, TrackPreservationToolTests and
+      # MatroskaTrackListTests run MeedyaConverter's own commands through the
+      # real ffmpeg and MKVToolNix and read the results back — the language
+      # policy requires checking what a tool writes against the tool itself
+      # (MWBM-MEDIA-LANG TRACK-070). Without the tools they used to SKIP, so a
+      # green run said nothing about them (found in the third independent
+      # review of the language-policy work). They are installed here, and
+      # MEEDYA_REQUIRE_MEDIA_TOOLS on the test step below makes a missing tool
+      # FAIL those tests instead of skipping them (see
+      # Tests/ConverterEngineTests/MediaToolSupport.swift). Only this job
+      # requires them: the release workflows bundle their own ffmpeg, and a
+      # second one on those runners would only blur which is used.
+      # No action is added: Homebrew is already on the runner. A failed
+      # install fails this step, loudly, rather than leaving the tests to
+      # fail one by one.
+      # ---------------------------------------------------------------------
+      - name: Install ffmpeg and MKVToolNix (for the real-tool tests)
+        run: |
+          brew install ffmpeg mkvtoolnix
+          ffmpeg -hide_banner -version | head -n 1
+          mkvmerge --version
+
+      # ---------------------------------------------------------------------
       # Step 7: Run tests
       # ---------------------------------------------------------------------
       # Execute all test targets defined in Package.swift. The --parallel
       # flag runs test cases concurrently for faster feedback.
+      # MEEDYA_REQUIRE_MEDIA_TOOLS=1: the real-tool tests FAIL, not skip, if
+      # ffmpeg, ffprobe, MKVToolNix or an encoder they need is missing.
       # ---------------------------------------------------------------------
       - name: Run tests
+        env:
+          MEEDYA_REQUIRE_MEDIA_TOOLS: '1'
         run: swift test --parallel
 
       # ---------------------------------------------------------------------

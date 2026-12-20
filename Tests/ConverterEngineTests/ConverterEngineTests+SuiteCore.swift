@@ -148,6 +148,59 @@ extension ConverterEngineTests {
         XCTAssertEqual(json["language"] as? String, "en")
     }
 
+    /// The inline `.musicBrainz` path is a real lookup, not a stub.
+    ///
+    /// #205 replaced the always-throwing inline path for MusicBrainz with a
+    /// real lookup through `MusicBrainzLookupService`; this test injects a
+    /// mock `MetadataHTTPClient` (`MusicBrainzMockHTTPClient`, defined in
+    /// `MusicBrainzLookupServiceTests.swift`) so no network I/O occurs, and
+    /// asserts the adapter actually forwards to the service and bridges its
+    /// results rather than fabricating or throwing.
+    func test_suiteCoreMetadataAdapter_inlineMusicBrainzRunsARealLookup() async throws {
+        let client = MusicBrainzMockHTTPClient()
+        client.enqueue(status: 200, body: MusicBrainzFixtures.recordingSearchBohemian)
+        let service = MusicBrainzLookupService(httpClient: client, throttle: MusicBrainzRequestThrottle(minimumInterval: .zero))
+        let adapter = SuiteCoreMetadataAdapter(backend: .inlineOnly, musicBrainzLookup: service)
+        let query = MetadataSearchQuery(mediaType: .music, title: "Bohemian Rhapsody", artist: "Queen")
+
+        let results = try await adapter.search(source: .musicBrainz, query: query)
+
+        XCTAssertEqual(client.requests.count, 1)
+        XCTAssertEqual(results.count, 2)
+        let first = try XCTUnwrap(results.first)
+        XCTAssertEqual(first.source, .musicBrainz)
+        XCTAssertEqual(first.externalId, "46fe768c-7b38-4147-9f02-815b9f0759e2")
+        XCTAssertEqual(first.artist, "Queen")
+    }
+
+    /// Every source OTHER than MusicBrainz still throws — keyed providers
+    /// (TMDB, TheTVDB, Discogs, FanArt.tv, OpenSubtitles, OMDb) have no
+    /// inline implementation in this build and must never fake `[]`.
+    func test_suiteCoreMetadataAdapter_everyOtherInlineSourceThrowsNotImplemented() async {
+        let adapter = SuiteCoreMetadataAdapter(backend: .inlineOnly)
+        let query = MetadataSearchQuery(mediaType: .movie, title: "Dune")
+        for source in MetadataSource.allCases where source != .musicBrainz {
+            do {
+                _ = try await adapter.search(source: source, query: query)
+                XCTFail("\(source.rawValue): expected .notImplemented, got a result")
+            } catch let error as SuiteCoreBridgeError {
+                if case .notImplemented = error { continue }
+                XCTFail("\(source.rawValue): expected .notImplemented, got \(error)")
+            } catch {
+                XCTFail("\(source.rawValue): expected SuiteCoreBridgeError, got \(error)")
+            }
+        }
+    }
+
+    /// `.notImplemented` carries a readable description naming the capability.
+    func test_suiteCoreBridgeError_notImplementedDescribesTheCapability() {
+        let error = SuiteCoreBridgeError.notImplemented("Inline metadata search for MusicBrainz")
+        XCTAssertEqual(
+            error.errorDescription,
+            "Inline metadata search for MusicBrainz is not implemented in this build."
+        )
+    }
+
     /// The advertised provider list differs depending on backend selection.
     func test_suiteCoreMetadataAdapter_providerListDiffers() {
         let inline = SuiteCoreMetadataAdapter(backend: .inlineOnly)

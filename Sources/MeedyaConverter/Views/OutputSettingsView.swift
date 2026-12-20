@@ -7,6 +7,7 @@
 
 import SwiftUI
 import ConverterEngine
+import MediaLanguagePolicy
 
 // MARK: - OutputSettingsView
 
@@ -80,7 +81,7 @@ struct OutputSettingsView: View {
             get: { viewModel.showPipelineEditor },
             set: { viewModel.showPipelineEditor = $0 }
         )) {
-            PipelineEditorView()
+            PipelineEditorView(onSave: { viewModel.savePipeline($0) })
         }
         .sheet(isPresented: Binding(
             get: { viewModel.showScheduleView },
@@ -126,6 +127,7 @@ struct OutputSettingsView: View {
                 pqToHLGControls
                 hardwareEncoderInfo
                 cropDetectionControls
+                deinterlacePicker
             }
 
             // Audio settings
@@ -181,6 +183,7 @@ struct OutputSettingsView: View {
                 outputDirectoryPicker
                 outputModePicker
                 containerInfo
+                trackOrderToggle
                 filenameTemplateField
             }
 
@@ -235,9 +238,27 @@ struct OutputSettingsView: View {
     // MARK: - Profile Picker
 
     private var profilePicker: some View {
-        @Bindable var vm = viewModel
+        // A custom binding so a user picking a profile registers an undoable
+        // change (#330). Undo restores the previous profile via the manager's
+        // key-path write, which does NOT come back through this setter, so
+        // there is no re-registration loop.
+        let selection = Binding<EncodingProfile>(
+            get: { viewModel.selectedProfile },
+            set: { newProfile in
+                let old = viewModel.selectedProfile
+                guard old != newProfile else { return }
+                viewModel.selectedProfile = newProfile
+                viewModel.settingsUndoManager.registerUndo(
+                    for: \.selectedProfile,
+                    on: viewModel,
+                    oldValue: old,
+                    newValue: newProfile,
+                    description: "Profile Change"
+                )
+            }
+        )
 
-        return Picker("Profile", selection: $vm.selectedProfile) {
+        return Picker("Profile", selection: selection) {
             ForEach(ProfileCategory.allCases, id: \.self) { category in
                 let categoryProfiles = viewModel.engine.profileStore.profiles.filter {
                     $0.category == category
@@ -384,6 +405,22 @@ struct OutputSettingsView: View {
     }
 
     // MARK: - Video Settings
+
+    /// Deinterlace preset picker (Issue #324), bound to the profile's
+    /// `deinterlace`. `DeinterlacePresets.buildFilterString` is applied as the
+    /// first `-vf` stage at encode. "Best" (nnedi) is omitted — it needs an
+    /// external nnedi3 weights file the bundled ffmpeg may lack; yadif/bwdif
+    /// are built in. Disabled for passthrough (a copied stream can't be
+    /// filtered).
+    private var deinterlacePicker: some View {
+        @Bindable var vm = viewModel
+        return Picker("Deinterlace", selection: $vm.selectedProfile.deinterlace) {
+            Text("Off").tag(Optional<DeinterlaceConfig>.none)
+            Text("Fast (yadif)").tag(Optional(DeinterlacePresets.fast))
+            Text("Quality (bwdif, 2x fps)").tag(Optional(DeinterlacePresets.quality))
+        }
+        .disabled(viewModel.selectedProfile.videoPassthrough)
+    }
 
     @ViewBuilder
     private var videoSettingsSummary: some View {
@@ -794,6 +831,28 @@ struct OutputSettingsView: View {
         LabeledContent("Container", value: viewModel.selectedProfile.containerFormat.displayName)
     }
 
+    // MARK: - Track Order (language policy MWBM-MEDIA-LANG, TRACK-050/060)
+
+    /// Whether the output puts its tracks in the language policy's standard
+    /// order — video, audio, subtitles; the original language first, then by
+    /// role and language — or keeps the source's order. A setting of the
+    /// selected profile (`EncodingProfile.orderTracksCanonically`, where
+    /// `nil` means on), so it travels with the profile like the passthrough
+    /// switches do.
+    private var trackOrderToggle: some View {
+        @Bindable var vm = viewModel
+        return VStack(alignment: .leading, spacing: 2) {
+            Toggle("Put tracks in the standard order", isOn: Binding(
+                get: { vm.selectedProfile.orderTracksCanonically ?? true },
+                set: { vm.selectedProfile.orderTracksCanonically = $0 }
+            ))
+            .accessibilityHint("When off, the output keeps the source file's track order")
+            Text("Video, then audio, then subtitles; the original language first, then main tracks before description and commentary. Turn off to keep each kind of track in the order the source file has them.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
     // MARK: - Output Mode (Issue #275)
 
     private var outputModePicker: some View {
@@ -935,13 +994,63 @@ struct OutputSettingsView: View {
 
 // MARK: - StreamMetadataEditorView (Phase 3.6)
 
-/// Editor for per-stream metadata: title, language, default/forced flags.
+/// Editor for per-stream metadata: title, language and roles.
+///
+/// Languages follow the shared language policy (MWBM-MEDIA-LANG,
+/// docs/standards/media-language-bcp47-policy.md):
+/// - the field holds a language — a BCP 47 TAG such as `en`, `en-GB`,
+///   `zh-Hant`, `es-419`, or an old three-letter code, read the way a file's
+///   value is read (LANG-002: `eng` is saved as `en`) — shown in canonical
+///   form; anything unreadable is refused with a plain message and
+///   examples, and Apply stays off until it is fixed;
+/// - an empty field means "not set": nothing is written and the file's own
+///   value is kept (the ✕ button empties it);
+/// - when the output's file type cannot store all of a tag (Matroska and MP4
+///   hold three letters only), the editor says what will be lost BEFORE
+///   Apply, and the job's log says it again;
+/// - beside it, the language's NAME in the interface language (UI-010), so
+///   the raw tag and the readable name are both visible (the policy expects
+///   raw tags in editor views);
+/// - quick picks come in menu order: the person's own languages first, then
+///   alphabetical by name (UI-020 to UI-040).
+/// Roles (default, forced, original, commentary, SDH, audio description) are
+/// real toggles that reach the output as dispositions (TRACK-010). Before the
+/// policy work the language field accepted only two or three letters and the
+/// Default/Forced toggles were never written at all.
+///
+/// A stream with no title of its own may get an automatic one (its
+/// language's own name and roles — see `FFmpegArgumentBuilder
+/// .automaticTitle`); the "Name it after its language" switch turns that off
+/// for one stream.
 struct StreamMetadataEditorView: View {
     let mediaFile: MediaFile
     @Environment(\.dismiss) private var dismiss
     @Environment(AppViewModel.self) private var viewModel
 
     @State private var streamMetadata: [Int: StreamMetadataEntry] = [:]
+
+    /// The interface language (names are shown in it — UI-010).
+    private var interfaceLocale: Locale { LocalizationManager.shared.currentLocale }
+
+    /// The output's container (the selected profile's), which decides what
+    /// a language field can store and whether automatic titles are written.
+    private var outputContainer: ContainerFormat { viewModel.selectedProfile.containerFormat }
+
+    /// Quick-pick languages in menu order for this person.
+    private var suggestions: [String] {
+        StreamMetadataEditor.orderedLanguageSuggestions(
+            interfaceLocale: interfaceLocale,
+            preferences: Locale.preferredLanguages
+        )
+    }
+
+    /// Whether any language field holds something that is not a tag.
+    private var hasInvalidLanguage: Bool {
+        streamMetadata.values.contains {
+            if case .invalid = StreamMetadataEditor.checkLanguageEntry($0.language) { return true }
+            return false
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -958,6 +1067,10 @@ struct StreamMetadataEditorView: View {
                 }
                 .keyboardShortcut(.return, modifiers: .command)
                 .buttonStyle(.borderedProminent)
+                .disabled(hasInvalidLanguage)
+                .accessibilityHint(hasInvalidLanguage
+                    ? "Unavailable until every language field holds a language tag"
+                    : "Applies the changes to the next encode of this file")
             }
             .padding()
 
@@ -971,17 +1084,18 @@ struct StreamMetadataEditorView: View {
             }
             .listStyle(.inset(alternatesRowBackgrounds: true))
         }
-        .frame(minWidth: 600, minHeight: 400)
+        .frame(minWidth: 680, minHeight: 420)
         .onAppear { loadExistingMetadata() }
     }
 
     private func streamMetadataRow(_ stream: MediaStream) -> some View {
         let entry = binding(for: stream.streamIndex)
+        let label = "\(stream.streamType.rawValue.capitalized) #\(stream.streamIndex)"
 
         return VStack(alignment: .leading, spacing: 8) {
             // Stream header
             HStack {
-                Text("\(stream.streamType.rawValue.capitalized) #\(stream.streamIndex)")
+                Text(label)
                     .font(.subheadline)
                     .fontWeight(.semibold)
                 Text(stream.summaryString)
@@ -989,23 +1103,180 @@ struct StreamMetadataEditorView: View {
                     .foregroundStyle(.secondary)
             }
 
+            // The file's own value could not be read as a language: say so,
+            // with the text, rather than hide it (COMPAT-040).
+            if let unreadable = stream.unrecognisedLanguage {
+                Text("The file says “\(unreadable)”, which is not a language code, so it is treated as not known (und). Type the right tag to fix it.")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+
             // Editable fields
             HStack {
                 TextField("Title", text: entry.title,
-                          prompt: Text(stream.title ?? "Untitled"))
+                          prompt: Text(titlePrompt(for: stream, entryTitle: entry.wrappedValue.title)))
                     .textFieldStyle(.roundedBorder)
-                    .frame(maxWidth: 200)
+                    .frame(maxWidth: 220)
+                    .accessibilityLabel("Title for \(label)")
 
                 TextField("Language (BCP 47)", text: entry.language,
-                          prompt: Text(stream.language ?? "und"))
+                          prompt: Text(stream.language ?? "not set"))
                     .textFieldStyle(.roundedBorder)
-                    .frame(maxWidth: 100)
+                    .frame(maxWidth: 120)
+                    .accessibilityLabel("Language tag for \(label)")
+                    .accessibilityHint("A language code such as en, pt-BR or zh-Hant, or und if not known. Leave empty to keep the file's own.")
 
-                Toggle("Default", isOn: entry.isDefault)
-                Toggle("Forced", isOn: entry.isForced)
+                // Empties the field: "not set" — nothing is written and the
+                // file's own language is kept.
+                Button {
+                    entry.wrappedValue.language = ""
+                } label: {
+                    Image(systemName: "xmark.circle")
+                }
+                .buttonStyle(.borderless)
+                .disabled(entry.wrappedValue.language.isEmpty)
+                .help("Clear: keep the file's own language")
+                .accessibilityLabel("Clear the language for \(label), keeping the file's own")
+
+                Menu("Common") {
+                    ForEach(suggestions, id: \.self) { tag in
+                        Button("\(languageName(tag)) — \(tag)") { entry.wrappedValue.language = tag }
+                    }
+                }
+                .fixedSize()
+                .accessibilityLabel("Choose a common language for \(label)")
             }
+
+            languageCheck(entry.wrappedValue.language)
+
+            // The automatic title can be switched off for this stream.
+            // Shown only where one could be written: audio or subtitles with
+            // an empty title. A track whose OWN title was cleared here stays
+            // untitled — an automatic title is only ever written for a track
+            // the file gives no title — so for it the switch shows off and
+            // cannot be turned on. (The round-2 editor showed it on, which
+            // was not what the encode would do: found in the second review.)
+            if stream.streamType == .audio || stream.streamType == .subtitle,
+               entry.wrappedValue.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let clearedOwnTitle = hasOwnTitle(stream)
+                Toggle("Name it after its language", isOn: clearedOwnTitle ? .constant(false) : entry.automaticTitle)
+                    .toggleStyle(.checkbox)
+                    .font(.caption)
+                    .disabled(clearedOwnTitle)
+                    .help(clearedOwnTitle
+                        ? "This track had a title of its own. Clearing it leaves it with no title; an automatic title is only written for a track the file gives none."
+                        : "Where the file type keeps track titles, a track with no title of its own is named after its language and roles, such as “English — SDH”.")
+                    .accessibilityLabel("Automatic title for \(label)")
+                    .accessibilityValue(clearedOwnTitle ? "Off: the track's own title was cleared" : "")
+            }
+
+            roleToggles(for: stream, disposition: entry.disposition, label: label)
         }
         .padding(.vertical, 4)
+    }
+
+    /// The canonical tag and its name, a note, or a plain refusal.
+    @ViewBuilder
+    private func languageCheck(_ text: String) -> some View {
+        switch StreamMetadataEditor.checkLanguageEntry(text) {
+        case .empty:
+            Text("Not set — the file's own language is kept.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        case .valid(let tag, let note):
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(languageName(tag)) · \(tag)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if let note {
+                    Text(note)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+                // What this output's file type cannot store of the tag,
+                // said BEFORE Apply (the job's log says it again).
+                if let limit = StreamMetadataEditor.storageNote(for: tag, in: outputContainer) {
+                    Text(limit)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+            }
+            .accessibilityElement(children: .combine)
+        case .invalid(let message):
+            Text(message)
+                .font(.caption)
+                .foregroundStyle(.red)
+                .accessibilityLabel("Problem: \(message)")
+        }
+    }
+
+    /// The role toggles that make sense for this kind of stream.
+    @ViewBuilder
+    private func roleToggles(for stream: MediaStream, disposition: Binding<StreamDisposition>, label: String) -> some View {
+        HStack(spacing: 12) {
+            Toggle("Default", isOn: disposition.isDefault)
+                .accessibilityLabel("Default track: \(label)")
+            switch stream.streamType {
+            case .audio:
+                Toggle("Original language", isOn: disposition.isOriginal)
+                    .accessibilityLabel("Original language: \(label)")
+                Toggle("Commentary", isOn: disposition.isComment)
+                    .accessibilityLabel("Commentary: \(label)")
+                Toggle("Audio description", isOn: disposition.isVisualImpaired)
+                    .accessibilityLabel("Audio description: \(label)")
+            case .subtitle:
+                Toggle("Forced", isOn: disposition.isForced)
+                    .accessibilityLabel("Forced subtitles: \(label)")
+                Toggle("SDH", isOn: disposition.isHearingImpaired)
+                    .accessibilityLabel("Subtitles for the deaf and hard of hearing: \(label)")
+                Toggle("Commentary", isOn: disposition.isComment)
+                    .accessibilityLabel("Commentary: \(label)")
+                Toggle("Original language", isOn: disposition.isOriginal)
+                    .accessibilityLabel("Original language: \(label)")
+            default:
+                EmptyView()
+            }
+        }
+        .toggleStyle(.checkbox)
+    }
+
+    /// The language's name in the interface language, or the tag itself.
+    private func languageName(_ tag: String) -> String {
+        LanguageNames.localizedName(of: tag, in: interfaceLocale) ?? tag
+    }
+
+    /// The title field's placeholder: the file's title, or — for an audio or
+    /// subtitle stream with none, in a file type that keeps track titles —
+    /// the automatic title the encode may write (NAME-010: the language's
+    /// own name and the roles). Whether it is actually written also depends
+    /// on the tracks chosen (a lone audio track in an audio-only file gets
+    /// none), which this sheet does not know, hence "may".
+    ///
+    /// A track whose own title the person has cleared shows "No title": the
+    /// old title is going (the round-2 editor still showed it as the
+    /// placeholder). A Matroska track whose language may be a stand-in for a
+    /// fuller one that could not be read gets no automatic title, so none is
+    /// suggested (`MediaStream.languageFullTagUnknown`).
+    private func titlePrompt(for stream: MediaStream, entryTitle: String) -> String {
+        if hasOwnTitle(stream) {
+            return entryTitle.isEmpty ? "No title (cleared)" : (stream.title ?? "")
+        }
+        if stream.streamType == .audio || stream.streamType == .subtitle,
+           TrackLanguage.keepsStreamTitlesSeparately(outputContainer),
+           stream.languageFullTagUnknown != true,
+           let language = stream.language,
+           let automatic = TrackLanguage.automaticTitle(
+               for: language, disposition: sourceDisposition(stream), type: stream.streamType
+           ) {
+            return "\(automatic) (automatic)"
+        }
+        return "Untitled"
+    }
+
+    /// Whether the file gives `stream` a title of its own (not empty, not
+    /// just spaces).
+    private func hasOwnTitle(_ stream: MediaStream) -> Bool {
+        !(stream.title ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private func binding(for index: Int) -> Binding<StreamMetadataEntry> {
@@ -1015,43 +1286,66 @@ struct StreamMetadataEditorView: View {
         )
     }
 
+    /// The roles the file gives a stream (all of them when probed with the
+    /// policy work; just default/forced for older data).
+    private func sourceDisposition(_ stream: MediaStream) -> StreamDisposition {
+        stream.disposition ?? StreamDisposition(isDefault: stream.isDefault, isForced: stream.isForced)
+    }
+
     private func loadExistingMetadata() {
+        // Start from what the file says, then lay any earlier edits for THIS
+        // file on top (edits for another file are never shown here: stream
+        // numbers only mean something within one file).
+        let saved = viewModel.sourceStreamEdits(for: mediaFile)
         for stream in mediaFile.streams {
+            let edit = saved[stream.streamIndex]
             streamMetadata[stream.streamIndex] = StreamMetadataEntry(
-                title: stream.title ?? "",
-                language: stream.language ?? "",
-                isDefault: stream.isDefault,
-                isForced: stream.isForced
+                title: edit?.title ?? stream.title ?? "",
+                language: edit?.language ?? stream.language ?? "",
+                disposition: edit?.disposition ?? sourceDisposition(stream),
+                automaticTitle: edit?.writesAutomaticTitle ?? true
             )
         }
     }
 
+    /// Records the edits, keyed by each stream's WHOLE-FILE number (#530).
+    ///
+    /// This used to build ffmpeg specifiers such as `s:a:<whole-file number>`
+    /// here — which ffmpeg reads as "the Nth AUDIO stream of the output" — so
+    /// an edit landed on the wrong track, or on none. The argument builder now
+    /// works out the output stream for each source stream itself. Only fields
+    /// that differ from the file are recorded ("leave as it is" otherwise);
+    /// a language is recorded in canonical form; roles are recorded whole
+    /// (the entry started from ALL of the file's roles, so none is lost).
     private func applyMetadata() {
-        var metadata: [String: [String: String]] = [:]
+        var edits: [Int: SourceStreamEdit] = [:]
 
-        for (index, entry) in streamMetadata {
-            let stream = mediaFile.streams.first { $0.streamIndex == index }
-            guard let streamType = stream?.streamType else { continue }
-
-            let spec: String
-            switch streamType {
-            case .video: spec = "s:v:\(index)"
-            case .audio: spec = "s:a:\(index)"
-            case .subtitle: spec = "s:s:\(index)"
-            default: spec = "s:\(index)"
+        for stream in mediaFile.streams {
+            guard let entry = streamMetadata[stream.streamIndex] else { continue }
+            var edit = SourceStreamEdit()
+            if entry.title != (stream.title ?? "") { edit.title = entry.title }
+            if case .valid(let tag, _) = StreamMetadataEditor.checkLanguageEntry(entry.language),
+               tag != (stream.language ?? "") {
+                edit.language = tag
             }
-
-            var tags: [String: String] = [:]
-            if !entry.title.isEmpty { tags["title"] = entry.title }
-            if !entry.language.isEmpty { tags["language"] = entry.language }
-
-            if !tags.isEmpty {
-                metadata[spec] = tags
+            if entry.disposition != sourceDisposition(stream) {
+                edit.disposition = entry.disposition
+            }
+            // Recorded only when switched OFF; on is the default rule. A
+            // track whose own title was cleared is recorded as off too: its
+            // empty title is what gets written, never an automatic one, and
+            // the record now says so.
+            if !entry.automaticTitle || (hasOwnTitle(stream) && entry.title.isEmpty) {
+                edit.writesAutomaticTitle = false
+            }
+            if !edit.isEmpty {
+                edits[stream.streamIndex] = edit
             }
         }
 
-        viewModel.streamMetadataOverrides = metadata
-        viewModel.appendLog(.info, "Applied stream metadata overrides for \(metadata.count) streams",
+        viewModel.sourceStreamEdits = edits
+        viewModel.sourceStreamEditsFileURL = mediaFile.fileURL
+        viewModel.appendLog(.info, "Applied stream metadata changes to \(edits.count) stream(s) of \(mediaFile.fileName)",
                             category: .metadata)
     }
 }
@@ -1059,7 +1353,10 @@ struct StreamMetadataEditorView: View {
 /// Editable metadata for a single stream.
 struct StreamMetadataEntry {
     var title: String = ""
+    /// The language as typed (checked and canonicalised on Apply).
     var language: String = ""
-    var isDefault: Bool = false
-    var isForced: Bool = false
+    /// Every role flag, starting from the file's own.
+    var disposition = StreamDisposition()
+    /// Whether this stream may get an automatic title (on unless switched off).
+    var automaticTitle = true
 }

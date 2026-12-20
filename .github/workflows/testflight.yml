@@ -93,7 +93,7 @@ jobs:
       # Full history is needed for build number generation (commit count).
       # ---------------------------------------------------------------------
       - name: Checkout
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -107,7 +107,7 @@ jobs:
       # Step 3: Cache SPM dependencies
       # ---------------------------------------------------------------------
       - name: Cache SPM
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: .build
           key: ${{ runner.os }}-spm-testflight-${{ hashFiles('Package.swift', 'Package.resolved') }}
@@ -209,11 +209,39 @@ jobs:
           cp .build/release/MeedyaConverter "${APP}/Contents/MacOS/MeedyaConverter"
           chmod +x "${APP}/Contents/MacOS/MeedyaConverter"
 
+          # Ship BOTH SwiftPM resource bundles inside the .app, as dev-build.yml
+          # and release.yml do. SwiftPM writes each target's resources into a
+          # SEPARATE bundle beside the binary, never into the executable, so a
+          # hand-built .app has no resources unless they are copied here:
+          #   * MeedyaConverter_MeedyaConverterCore.bundle — the app's assets,
+          #     the AppleScript definition and the in-app Help;
+          #   * MeedyaConverter_MediaLanguagePolicy.bundle — the language
+          #     policy's reference data (MWBM-MEDIA-LANG), read whenever a
+          #     track's language is read or written. Without it languages are
+          #     kept as raw text and the app warns that the data is missing.
+          # This step copied neither until the language policy's second review
+          # round, so a TestFlight build would have shipped without them.
+          # Fail closed if either is missing (e.g. a Package.swift regression).
+          for BUNDLE in MeedyaConverter_MeedyaConverterCore.bundle MeedyaConverter_MediaLanguagePolicy.bundle; do
+            if [ -d ".build/release/${BUNDLE}" ]; then
+              cp -R ".build/release/${BUNDLE}" "${APP}/Contents/Resources/"
+            else
+              echo "::error::SwiftPM resource bundle missing at .build/release/${BUNDLE}"
+              exit 1
+            fi
+          done
+
+          # Stage the AppleScript .sdef at Contents/Resources so the
+          # OSAScriptingDefinition Info.plist key (#302) resolves it — inside
+          # the resource bundle it is nested too deep for OSA to find (the
+          # other packaging workflows do the same).
+          cp Sources/MeedyaConverter/Scripting/MeedyaConverter.sdef "${APP}/Contents/Resources/MeedyaConverter.sdef"
+
           # Start from the source Info.plist, then rewrite the three
           # identity fields via PlistBuddy (no fragile string-matching
           # sed).
           cp Sources/MeedyaConverter/Resources/Info.plist "${PLIST}"
-          /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier Ltd.MWBMpartners.MeedyaConverter.Lite" "${PLIST}"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier com.MeedyaSuite.MeedyaConverter.Lite" "${PLIST}"
           /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION}" "${PLIST}"
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${BUILD}"               "${PLIST}"
 
@@ -320,6 +348,17 @@ jobs:
               ICNS_SIZE=$(stat -f '%z' "${ICNS_PATH}")
               echo "  ✓ Contents/Resources/${ICON_KEY}.icns present (${ICNS_SIZE} bytes)"
             fi
+          fi
+
+          # GPL tripwire (#494 / DR-0001): a GPL-licensed helper binary must
+          # never reach an App Store bundle. The App Store build ships no
+          # tools today, so this passes; it is a tripwire for the day a
+          # disc-tool bundling step is added and forgets to exclude them from
+          # this variant. The manifest test (ToolBundleManifest.isAppStoreSafe)
+          # is the first line of defence; this scans the assembled bundle.
+          if ! ./scripts/verify-no-gpl-in-appstore.sh MeedyaConverter.app; then
+            echo "::error::A GPL binary is present in the App Store bundle (#494 / DR-0001). It is Direct-distribution only."
+            fail=1
           fi
 
           if [ "${fail}" -ne 0 ]; then

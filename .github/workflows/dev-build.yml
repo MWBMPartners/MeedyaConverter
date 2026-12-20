@@ -68,7 +68,7 @@ jobs:
       # Step 1: Checkout
       # -----------------------------------------------------------------
       - name: Checkout repository
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -84,7 +84,7 @@ jobs:
       # Step 3: Cache SPM
       # -----------------------------------------------------------------
       - name: Cache SPM dependencies
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: .build
           key: ${{ runner.os }}-spm-dev-${{ hashFiles('Package.swift', 'Package.resolved') }}
@@ -103,11 +103,15 @@ jobs:
       # -----------------------------------------------------------------
       - name: Compute version info
         id: version
+        env:
+          # Passed via env (not inline ${{ }}) so a dispatch input can never be
+          # parsed as shell - the CodeQL "expression injection" pattern.
+          BUILD_TYPE_INPUT: ${{ github.event.inputs.build_type }}
         run: |
           VERSION=$(cat VERSION | tr -d '[:space:]')
           BUILD_NUMBER=$(git rev-list --count HEAD)
           SHORT_SHA=$(git rev-parse --short HEAD)
-          BUILD_TYPE="${{ github.event.inputs.build_type || 'direct' }}"
+          BUILD_TYPE="${BUILD_TYPE_INPUT:-direct}"
 
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "build_number=${BUILD_NUMBER}" >> "$GITHUB_OUTPUT"
@@ -163,17 +167,34 @@ jobs:
           # SwiftPM emits the MeedyaConverter target's declared resources
           # (Assets.xcassets, the MeedyaConverter.sdef AppleScript definition,
           # and the bundled Help Markdown) into a SEPARATE
-          # MeedyaConverter_MeedyaConverter.bundle alongside the binary — NOT
+          # MeedyaConverter_MeedyaConverterCore.bundle alongside the binary (the
+          # app code lives in the MeedyaConverterCore library target) — NOT
           # into the executable. Because this step hand-builds the .app, that
           # bundle must be copied into Contents/Resources or the shipped app
           # has no resources: AppleScript/Automator integration and the in-app
           # Help would be dead-on-arrival in Direct builds. Fail closed if the
           # bundle is missing (e.g. a Package.swift resources regression).
-          RESOURCE_BUNDLE=".build/release/MeedyaConverter_MeedyaConverter.bundle"
+          RESOURCE_BUNDLE=".build/release/MeedyaConverter_MeedyaConverterCore.bundle"
           if [ -d "${RESOURCE_BUNDLE}" ]; then
             cp -R "${RESOURCE_BUNDLE}" "${APP}/Contents/Resources/"
+            # Stage the AppleScript .sdef at Contents/Resources so the
+            # OSAScriptingDefinition Info.plist key (#302) can resolve it.
+            cp Sources/MeedyaConverter/Scripting/MeedyaConverter.sdef "${APP}/Contents/Resources/MeedyaConverter.sdef"
           else
             echo "::error::SwiftPM resource bundle missing at ${RESOURCE_BUNDLE}"
+            exit 1
+          fi
+
+          # The language policy's reference data (MWBM-MEDIA-LANG) is a SECOND
+          # SwiftPM resource bundle, MeedyaConverter_MediaLanguagePolicy.bundle,
+          # read whenever the engine reads or writes a track's language.
+          # Without it languages are kept as raw text and the app reports that
+          # the data is missing. Fail closed if it is missing.
+          POLICY_BUNDLE=".build/release/MeedyaConverter_MediaLanguagePolicy.bundle"
+          if [ -d "${POLICY_BUNDLE}" ]; then
+            cp -R "${POLICY_BUNDLE}" "${APP}/Contents/Resources/"
+          else
+            echo "::error::SwiftPM resource bundle missing at ${POLICY_BUNDLE}"
             exit 1
           fi
 
@@ -190,7 +211,7 @@ jobs:
           # genuinely needs a string substitution, so keep sed for it.
           if [ "$BUILD_TYPE" = "appstore" ]; then
             sed -i.bak \
-                -e "s|Ltd.MWBMpartners.MeedyaConverter|Ltd.MWBMpartners.MeedyaConverter.Lite|" \
+                -e "s|com.MeedyaSuite.MeedyaConverter|com.MeedyaSuite.MeedyaConverter.Lite|" \
                 "${APP}/Contents/Info.plist"
             rm -f "${APP}/Contents/Info.plist.bak"
           fi
@@ -316,6 +337,14 @@ jobs:
 
             mkdir -p cli-staging
             cp .build/release/meedya-convert cli-staging/
+            # The language policy's data bundle must sit NEXT TO the binary
+            # (the tool looks in its own folder). Fail closed if it is missing.
+            if [ -d .build/release/MeedyaConverter_MediaLanguagePolicy.bundle ]; then
+              cp -R .build/release/MeedyaConverter_MediaLanguagePolicy.bundle cli-staging/
+            else
+              echo "::error::SwiftPM resource bundle missing at .build/release/MeedyaConverter_MediaLanguagePolicy.bundle"
+              exit 1
+            fi
             tar -czf "meedya-convert-${VERSION}-${SHORT_SHA}-macOS.tar.gz" -C cli-staging .
             rm -rf cli-staging
             echo "CLI packaged."
@@ -325,7 +354,7 @@ jobs:
       # Step 13: Upload app bundle artifact
       # -----------------------------------------------------------------
       - name: Upload app bundle
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: "${{ steps.version.outputs.artifact_name }}-app"
           path: MeedyaConverter.app
@@ -336,7 +365,7 @@ jobs:
       # -----------------------------------------------------------------
       - name: Upload DMG
         if: ${{ github.event.inputs.create_dmg != 'false' }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: "${{ steps.version.outputs.artifact_name }}-dmg"
           path: "*.dmg"
@@ -347,7 +376,7 @@ jobs:
       # -----------------------------------------------------------------
       - name: Upload CLI binary
         if: ${{ hashFiles('meedya-convert-*-macOS.tar.gz') != '' }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: "${{ steps.version.outputs.artifact_name }}-cli"
           path: "meedya-convert-*-macOS.tar.gz"
@@ -357,6 +386,8 @@ jobs:
       # Step 16: Build summary
       # -----------------------------------------------------------------
       - name: Build summary
+        env:
+          CREATE_DMG_INPUT: ${{ github.event.inputs.create_dmg }}
         run: |
           VERSION="${{ steps.version.outputs.version }}"
           BUILD="${{ steps.version.outputs.build_number }}"
@@ -372,7 +403,7 @@ jobs:
           echo "| Commit | ${SHORT_SHA} |" >> $GITHUB_STEP_SUMMARY
           echo "| Type | ${BUILD_TYPE} |" >> $GITHUB_STEP_SUMMARY
           echo "| Signed | ${SIGN_AVAILABLE:-false} |" >> $GITHUB_STEP_SUMMARY
-          echo "| DMG | ${{ github.event.inputs.create_dmg != 'false' }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| DMG | $([ "${CREATE_DMG_INPUT}" != "false" ] && echo true || echo false) |" >> $GITHUB_STEP_SUMMARY
           echo "" >> $GITHUB_STEP_SUMMARY
           echo "### Download" >> $GITHUB_STEP_SUMMARY
           echo "Artifacts are available for **14 days** from the Actions tab." >> $GITHUB_STEP_SUMMARY

@@ -52,9 +52,9 @@ phase-by-phase feature inventory; the table below is the headline list.
 | ✂️ **Trim** | Real trim of the source before encode |
 | 💽 **Disc Burning** | Burn disc images to physical media via cdrecord / growisofs / hdiutil |
 | 🖼️ **Image Conversion** | Bulk image format conversion |
-| 💻 **CLI Mode** | `meedya-convert` with `encode`/`probe`/`profiles`/`batch`/`manifest`/`validate` subcommands |
+| 💻 **CLI Mode** | `meedya-convert` with `encode`/`probe`/`profiles`/`batch`/`manifest`/`validate` subcommands (`serve` added later — see below) |
 
-#### Landing in the next alpha build (implemented on the dev branch, not yet in `v0.1.0-rc.3`)
+#### Shipped in the alpha channel (`v0.1.0-alpha.3`, 2026-08-04) — not yet in the `v0.1.0-rc.3` Direct download
 
 | Feature | Description |
 | ------- | ----------- |
@@ -76,9 +76,36 @@ phase-by-phase feature inventory; the table below is the headline list.
 | 🔧 **Settings, Queue & Tool Polish** | Dead Settings toggles wired up (auto-scroll log, default profile, custom ffmpeg/ffprobe paths, confirm-before-encoding); history-weighted queue ETA; QueueOptimizer's reorder now applies; SmartCrop "Apply to Job"; Help menu / Cmd+? opens the Help window (#475, #470, #448, #474, #481) |
 | 🖥️ **CLI Validation Hardening** | `encode`/`manifest` reject unrecognised `--video-codec`/`--audio-codec`/`--container` values (`copy` now accepted); `batch --job-file` exits non-zero on any job failure; `profiles`/`validate` resolve imported profiles from the store; `manifest --hdr` is rejected as unsupported (#466, #484, #489, #490) |
 
-> These are real, working code on `wip/alpha-consolidation` today, but they
-> have **not shipped in a release yet** — do not treat them as available in
-> the current `v0.1.0-rc.3` download.
+> These landed on the `alpha` branch in PR #472 (merge `f9943bf`) and shipped
+> in the pre-release [`v0.1.0-alpha.3`](https://github.com/MWBMPartners/MeedyaConverter/releases/tag/v0.1.0-alpha.3).
+> They are **not** in the `v0.1.0-rc.3` Direct download above, which predates
+> them — install the alpha pre-release if you want to test them.
+>
+> The `serve` subcommand is part of this set: `meedya-convert serve` starts the
+> real HTTP API (`POST /encode`, `POST /probe`, `GET /status`, `GET /queue`,
+> `GET /profiles`), bearer-token authenticated. See
+> [docs/api/README.md](docs/api/README.md).
+
+#### Landed on the working branch (`wip/alpha-consolidation`) — not in any release, not even the alpha above
+
+These fixed previously-orphaned or never-launched code this session. None of
+them are in `v0.1.0-alpha.3` or `v0.1.0-rc.3` — they exist only on the
+working branch pending their own release.
+
+| Feature | Notes |
+| ------- | ----- |
+| 🔗 **Concatenation now runs a real encode** | The Concatenate screen launched no process at all; Start now runs FFmpeg via `VideoConcatenator.buildDemuxerConcatArguments`. The re-encode/crossfade path is left visibly disabled — it still has no caller (#322) |
+| 🔍 **Scene detection now runs ffmpeg** | Detection previously logged "requested" and returned without spawning anything; it now runs ffmpeg and parses real scene timestamps. "Apply to Job" stays disabled — `EncodingJobConfig` has nowhere to put chapters, so this is a partial fix (#288) |
+| 🍏 **AppleScript probe no longer blocks a thread** | `ScriptingBridge.probe(file:)` parked the calling thread on a `DispatchSemaphore` for up to 60s; replaced with Cocoa Scripting's own suspend/resume idiom. AppleScript dispatch is still not reachable at all — the `.sdef` has no `<cocoa>` mappings (#302) — so this fixes code that cannot yet run (#451) |
+| ⌨️ **Toolbar & navigation shortcuts wired up** | Import/Encode toolbar commands, and five new View-menu Cmd+1–5 navigation commands, now resolve through the shortcut manager instead of being decorative (#331) |
+| ⚠️ **Failure-path post-encode hooks** | `runOnFailure` hook actions previously never fired — the chain was invoked only on success. They now fire on job failure too (#277) |
+| 🛑 **Hardware acceleration kill switch** | "Prefer hardware acceleration" was persisted and read by nothing; it now overrides all seven of the app's `EncodingJobConfig`-building enqueue paths (not the CLI or HTTP API, deliberately) (#475) |
+| 🔗 **URL-scheme routing** | `meedyaconverter://` URLs other than `profile` were silently dropped; non-profile URLs now route through the previously-unreferenced `URLSchemeHandler` (#356) |
+| 📶 **Menu-bar mode** | `MenuBarController` was a complete implementation that was never constructed; it now runs and tracks the Settings toggle live (#281) |
+| ⚙️ **Bounded-concurrency queue (opt-in)** | The queue can now run more than one job at a time via a `TaskGroup`, entitlement-gated and defaulted to width 1 — at width 1 it behaves exactly as before. **Width > 1 has never actually been run**: neither `swift test` nor CI can spawn a real multi-job FFmpeg encode in this environment, so concurrent execution is unverified at runtime (#286) |
+| 🆚 **A/B Comparison** | `ComparisonLibraryView` was a permanently empty screen with no writer for its entries; there is now a real capture → persist → compare loop with JSON persistence (#329) |
+| 🏷️ **Automatic tagging while converting (opt-in)** | Settings › Metadata's new switch looks each file up during a real encode — films on TMDB, music on MusicBrainz — and adds only the tags it's missing, capped at ~30s and never failing the encode; a Kodi `.nfo` can be written alongside an identified film. **Off by default.** Applies to the queue (incl. watch folders/scheduled jobs) and AppleScript; the `meedya-convert` CLI and encoding pipelines don't tag. Renaming, artwork, TV episodes, and the API-server path are follow-ups, not built here (#508) |
+| 🔁 **Settings export & import** | Settings › Import & Export in the app, and `meedya-convert settings export`/`import` on the command line, move your preferences, connections and your own encoding profiles between installations — a 106-setting allow-list decides what travels, so a password, API key, token, webhook address or hook is **never** written to the file, and a "still needs a key" list (checked without ever reading a real secret) tells you exactly what to re-enter on the other Mac. Merge keeps anything the file doesn't mention; Replace can also remove what a ticked group's file doesn't have, behind its own confirmation. Import always previews before writing anything. The Mac App Store build's settings are invisible to the command-line tool by design — use the in-app screen for that build (#506) |
 
 #### Planned / scaffolded (not yet wired into the app)
 
@@ -91,14 +118,12 @@ roadmap items, not working features, until their tracking issue closes.
 | ------- | ----- |
 | 🔐 **DRM & Encryption (AES-128 HLS, Widevine/FairPlay/PlayReady)** | Argument builders exist (`HLSEncryption`, `DRMPreparation`) but nothing calls them outside their own unit tests |
 | 🖼️ **Thumbnail Sprites** | `ThumbnailSpriteGenerator` exists but is only exercised by a unit test — no UI or pipeline calls it |
-| 🔍 **Scene Detection** | The Scene Detection view builds FFmpeg arguments but never runs FFmpeg — it logs "requested" and returns; no scenes are ever actually detected (#288) |
 | 🔏 **Forensic Watermarking** | `ForensicWatermark` is orphaned (#477) |
 | 🎥 **3D / Stereoscopic (MV-HEVC / MV-H264)** | `Stereo3DConverter` / `Video3DConverter` have zero callers (#477) |
-| 🏷️ **Media Metadata Lookup / Auto-Tagging** | `AutoTagger` (automatic lookup against external metadata databases) is orphaned — a separate concern from the metadata tag editor, which now writes tags for real (#467, see "Landing in the next alpha build" above) (#205) |
-| 👁️ **A/B Comparison** | `ComparisonView` is orphaned (#329) |
+| 🏷️ **Media Metadata Lookup / Auto-Tagging** | **Partial.** **MusicBrainz** (keyless) lookup executes for real — the Metadata Tag Editor's "Look Up…" searches recordings via `MusicBrainzLookupService` (with the required User-Agent + a ~1 req/sec throttle, through a testable `MetadataHTTPClient` seam) and applies a chosen match to the tag table. **TMDB now also executes for real**, wherever a key is saved in Settings › Metadata: the tag editor's video lookup searches by the title/year you type, and disc identification (Identify on the MakeMKV Rip screen) searches by the disc's own name and ranks results by running time (films only; TV is not searched — `TMDBLookupService.searchTVShows` has no caller). The **MusicBrainz disc-ID lookup** used by audio-disc identification (Identify Disc / `disc identify`) also executes for real. **`AutoTagger`'s core helpers now have a real caller**: `determineLookupOrder`/`meetsThreshold`/`generateNFOPath` back a real, opt-in "tag files automatically while converting" feature for both films and music — see the "Landed on the working branch" table above (#508). Its rename/artwork helpers are still unused (`AutoTagConfig.renameOutput`/`embedArtwork` are hard-fixed `false`); TV episodes, embedding artwork, renaming outputs, a CLI flag and the API-server path all remain follow-ups. The remaining keyed providers (TheTVDB, Discogs, FanArt.tv, OpenSubtitles, OMDb) still only build request URLs — they need an API-key UI that isn't in this build; audio fingerprinting has no caller anywhere and remains a follow-up. Distinct from the metadata tag **editor**, which writes tags for real (#467). (#205, #493, #502, #503, #508) |
 | 🔎 **AI Upscaling** | `AIUpscaler` exists only as a comment reference (#236, #477) |
 | 💿 **Optical Disc Ripping & Authoring** | Disc readers/authors are orphaned — disc **burning** above is the one part of this pipeline that's real (#476) |
-| 🎛️ **Vector / ProRes→Vector Conversion** | Argument builders exist; there is no executor and no source-file flow (#473) |
+| 🎛️ **Vector / ProRes→Vector Conversion** | **Partial — Direct builds only.** Raster → SVG and ProRes 4444 → animated SVG execute for real with bundled potrace/vtracer; OCR, metadata preservation, shape persistence, keyframe extraction and non-SMIL animation are not implemented. Hidden in App Store builds — the sandbox can't spawn potrace/vtracer/ffmpeg and potrace is GPL (#473) |
 
 > The full release breakdown lives in [PROJECT_STATUS.md](PROJECT_STATUS.md).
 
@@ -291,7 +316,7 @@ Audio CD, SACD, Hybrid SACD, SHM-SACD, SHM-CD, Blu-spec CD, HDCD, DTS CD, CD-MID
 | Language | Swift 6.3 |
 | macOS UI | SwiftUI |
 | Media Engine | Hybrid — FFmpeg subprocess (Direct distribution) + AVFoundation/FFmpegKit (App Store) |
-| HDR Tools | dovi_tool, DDVT (bundled) |
+| HDR Tools | dovi_tool, hdr10plus_tool (NOT bundled — install via Homebrew for Dual Dynamic HDR) |
 | Package Manager | Swift Package Manager |
 | CI/CD | GitHub Actions |
 | Auto-Update | Sparkle 2 (Direct distribution, v0.2.0+); Apple-managed (App Store) |
@@ -308,7 +333,7 @@ MeedyaConverter/
 │   └── MeedyaConverter/     # macOS SwiftUI app (bundles in-app help under Resources/Help/)
 ├── Tests/                   # Unit & integration tests
 ├── Resources/               # Built-in encoding profiles
-├── Tools/                   # Bundled third-party executables
+├── (Contents/Helpers)       # ffmpeg/ffprobe bundled into the .app at release time
 ├── branding/                # Brand assets (logos, icons)
 ├── docs/                    # Extended documentation
 ├── .github/                 # CI/CD workflows & issue templates
@@ -484,8 +509,12 @@ MeedyaConverter bundles or uses the following open-source components, each under
 | libdvdread / libdvdnav | GPL 2 | DVD reading |
 | libbluray | LGPL 2.1 | Blu-ray reading |
 | libmediainfo | BSD-2-Clause | Detailed media file analysis |
+| cdrdao | GPL 2 | Reading a CD's table of contents; audio CD imaging |
+| **MakeMKV** | **Proprietary — NOT bundled** | **Optional, off-by-default DVD/Blu-ray title extraction ([Disc tools](docs/Disc-Tools.md))** |
 
 > GPL tools are invoked as subprocesses (not linked), maintaining license compatibility with the proprietary application code.
+
+> **MakeMKV is the exception to that table.** It is separate, proprietary software that you install yourself — MeedyaConverter never bundles it, never ships a key for it, and cannot use it until you both install it and switch it on in Settings, acknowledging MakeMKV's own terms. Every other disc path in MeedyaConverter detects copy protection and **refuses** it; MeedyaConverter never decrypts anything itself. See [Disc tools](docs/Disc-Tools.md).
 
 ---
 

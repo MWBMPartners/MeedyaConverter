@@ -17,7 +17,7 @@ The CLI is distributed as a separate signed + notarised tarball alongside the
 page.
 
 For the complete machine-readable specification (every option, JSON schema,
-and exit code) see [`docs/api/meedya-convert-api.yaml`](../docs/api/meedya-convert-api.yaml) —
+and exit code) see [`docs/api/meedya-convert-api.yaml`](https://github.com/MWBMPartners/MeedyaConverter/blob/main/docs/api/meedya-convert-api.yaml) —
 this document is the human-readable companion to that spec.
 
 ---
@@ -30,8 +30,9 @@ meedya-convert --help
 meedya-convert --version
 ```
 
-The six subcommands are: `encode`, `probe`, `profiles`, `batch`, `manifest`,
-and `validate`. Every subcommand also accepts `--help` for its own usage text.
+The eight subcommands are: `encode`, `probe`, `profiles`, `batch`, `manifest`,
+`validate`, `serve`, and `disc`. Every subcommand also accepts `--help` for its
+own usage text.
 
 ---
 
@@ -76,10 +77,11 @@ If `--output` is omitted, the output is written next to the input with a
 | `--pq-to-dv-hlg` | Convert PQ to Dolby Vision Profile 8.4 + HLG combined output. |
 | `--no-copy-metadata` | Do not copy source metadata to the output. |
 | `--no-copy-chapters` | Do not copy chapter markers to the output. |
-| `--video-stream` | Video stream index to encode (default: first). |
-| `--audio-stream` | Audio stream index to encode (default: first). |
-| `--subtitle-stream` | Subtitle stream index to include. |
+| `--video-stream` | Video stream to encode, by the number `probe` shows — its position in the whole file (default: all video streams). |
+| `--audio-stream` | Audio stream to encode, by the number `probe` shows (default: all audio streams). |
+| `--subtitle-stream` | Subtitle stream to include, by the number `probe` shows. A number that is not a stream of that type in the file is refused with a message. |
 | `--map-all` | Map all streams from the source. |
+| `--keep-track-order` | Keep each kind of track in the source's order. By default tracks are put in a standard order — video, audio, subtitles; the original language first, then main tracks before description and commentary — for every profile, including "Remux to MKV" and "Remux to MP4". |
 | `--hardware` | Use a hardware encoder (VideoToolbox) if available. |
 | `--quiet` | Suppress progress output. |
 | `--json` | Emit progress and the final result as JSON. |
@@ -260,6 +262,84 @@ HDR codec support, CRF range (0–63), hardware-encoder-with-CRF mismatches, and
 bitrate/CRF conflicts.
 
 **Exit codes:** `0` valid (warnings allowed unless `--strict`) · `6` validation failed (errors, or warnings under `--strict`).
+
+### `serve` — Run the REST API Server
+
+Starts the HTTP API server for headless or remote control, backed by a real
+encoding engine. The command blocks until interrupted.
+
+```bash
+meedya-convert serve [--port <n>] [--api-key <key>]
+```
+
+| Option | Description |
+| ------ | ----------- |
+| `--port <n>` | TCP port to listen on. Must be 1–65535. Default `8484`. |
+| `--api-key <key>` | Bearer token clients must send. Must not be empty. If omitted, a random one-time key is generated and printed to **stderr** at startup. |
+
+**Authentication is mandatory.** There is no unauthenticated mode. Every
+request must carry an `Authorization: Bearer <api-key>` header, or it is
+rejected with `401`. If you let the command generate the key, capture it from
+stderr on the first run — it is not printed again.
+
+**The listener accepts on all interfaces** and there is no host-binding
+option, so do not expose the port to an untrusted network. Put it behind a
+reverse proxy or a firewall rule if it needs to be reachable off-box.
+
+**Known limitation.** `POST /encode` adds jobs to the real queue but does not
+start the queue runner, and `serve` does not start one either — so jobs are
+accepted and then sit there until something else drives the queue. This is the
+same behaviour as pressing "Add to Queue" in the app without pressing "Start
+Queue". Treat `serve` as an alpha-quality remote *submission* endpoint, not an
+unattended encoding daemon.
+
+Endpoints exposed: `POST /encode`, `POST /probe`, `GET /status`, `GET /queue`,
+`GET /profiles`. They are documented in full, with request and response
+schemas, in `docs/api/meedya-http-api.yaml` — browsable through the bundled
+Swagger UI at `docs/api/swagger-ui/index.html`.
+
+**Exit codes:** does not return under normal operation · `1` the listener
+failed to bind (for example, the port is in use) · `2` invalid `--port` or an
+empty `--api-key` · `130` Ctrl+C.
+
+### `disc` — Image Optical Discs
+
+Read a physical **Audio CD** into a verified **BIN/CUE** image, by shelling out
+to `cdrdao`. Three subcommands:
+
+```bash
+meedya-convert disc drives [--format text|json]
+meedya-convert disc toc    --device <dev> [--driver <d>] [--fast] [--format text|json] [-o <path>]
+meedya-convert disc image  --device <dev> -o <base-path> [--image-format bin]
+                           [--driver <d>] [--speed <n>] [--paranoia 0-3]
+                           [--subchannel] [--skip-verify] [--overwrite]
+```
+
+| Option | Description |
+| ------ | ----------- |
+| `--device <dev>` | The `cdrdao` device string (e.g. `/dev/sr0` on Linux). |
+| `--driver <d>` | `cdrdao` driver (e.g. `generic-mmc`); omit to autodetect. |
+| `-o`, `--output <path>` | `toc`: where to write the `.toc`. `image`: base path — `.bin`/`.cue` are derived from it. |
+| `--image-format <fmt>` | `image` only; currently only `bin` is supported. |
+| `--paranoia 0-3` | Error-correction level (default `3` = full). |
+| `--subchannel` | Capture raw + subchannel (2448-byte) sectors. |
+| `--skip-verify` | Skip the post-read byte-count / SHA-256 verification. |
+| `--overwrite` | Delete an existing `.bin`/`.toc` first. |
+| `--speed <n>` | Read speed; its effect on `cdrdao read-cd` is drive/build-dependent. |
+| `--format text\|json` | `drives`/`toc` output format. |
+
+**Requires `cdrdao`** on `PATH` (or Homebrew) for now; a bundled copy ships with
+the Direct build in a later release (it is GPL, Direct-distribution only — see
+`docs/decisions/0001-gpl-disc-tools.md`).
+
+**Scope:** this images **Red Book Audio CDs** only. A disc carrying a data
+session (mixed-mode / enhanced-CD / data disc) is refused with a clear message —
+full mixed-mode/multisession imaging is a later phase. **DRM:** protected discs
+are never circumvented; where a copy would be non-functional because of DRM, the
+disc is detected and the copy declined rather than a broken image produced.
+
+**Availability:** Direct distribution only — the App Store sandbox has no
+raw-device access.
 
 ---
 

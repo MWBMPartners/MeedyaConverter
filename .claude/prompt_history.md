@@ -262,3 +262,47 @@ left open (larger remainders gated on the sibling repo / transport work).
   perceptual-hash algorithm or a UX decision; flagged for the user, not guessed.
 - Kept every new test **pure** (no ffmpeg execution in CI); proved the real paths
   out-of-band with a throwaway harness + real ffmpeg.
+
+## Session: 2026-09-17
+
+### Prompt: dvd-autorip skill evaluation + standing-rule refresh
+
+- User asked whether the MakeMKV Claude skill from a Reddit thread
+  (`threadgill-dev/dvd-autorip-skill`, MIT) could help copy/identify discs while
+  making disc images, and to file it as a GitHub issue without planning to build
+  it yet.
+- **Assessment (done on Opus — Fable fell back, see below):** useful as a
+  reference for its content-based identification technique and operational
+  lessons; **not** a drop-in (it is a Claude-in-the-loop plug-in and we must stay
+  offline-capable). The real decision is legal/policy: MakeMKV *decrypts*
+  protected discs, whereas our `DiscImagingController` deliberately *refuses* them.
+- **Filed #502** — a not-scheduled research spike, linked to #476 (orphaned disc
+  engine) and #205 (metadata lookup/auto-tag).
+- **New standing rules** added (`.claude/standing_tasks.md`): §16 plain-English
+  communication; W12 cross-LLM fallback; W13 cross-LLM review loop (Codex ⇄
+  Claude, fix-until-clean); W14 `.OpenAI/` memory mirror; §9↔W5 push-policy
+  reconciliation. Device-level copy of the fallback + plain-English rules at
+  `~/.claude/CLAUDE.md`.
+- **New `.OpenAI/` mirror** (`README.md`, `MEMORY.md`, `CONTEXT.md`) for
+  Codex/OpenAI continuity.
+- **Tooling:** Fable 5.1 returned "out of usage credits" (HTTP 429) when spawned
+  for the deep analysis → fell back to Opus (retry Fable next analysis run). Codex
+  CLI is **not installed** in this cloud session → the W13 review used an
+  independent Claude reviewer; a full Codex cross-review is still owed.
+
+### Prompt: "let's do it now" — implement the skill's idea (slice 1)
+
+- User asked to start implementing. Surfaced the one real decision upfront —
+  **MakeMKV unlocks copy protection**, which reverses our deliberate "refuse
+  protected discs" policy (#492); that is a legal call, deferred pending an
+  explicit "yes". Proceeded on the SAFE half.
+- **Built slice 1:** `Sources/ConverterEngine/Disc/DiscIdentification.swift` — a
+  pure, offline engine that ranks candidate identities against a disc's own content
+  (running time, title, year), reusing `MetadataResult`/`MetadataSearchQuery`.
+  Plus `DiscIdentificationTests.swift`. Plan in
+  `.claude/plans/disc-identification-plan.md`.
+- **Deep plan on Opus** (Fable out of credits on two retries — retry next time).
+- **No `swift` toolchain in this cloud container**, so the W10 local build gate
+  could not run; relying on the independent Claude reviewer + CI as the compile gate.
+- LATER slices (noted, not built): provider adapters (#205), reader/subtitle wiring
+  (#476), AutoTagger + UI. MakeMKV/decryption stays deferred.

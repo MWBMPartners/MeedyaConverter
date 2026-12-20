@@ -245,6 +245,21 @@ public enum MatrixEncoding: String, Codable, Sendable {
     case mpegSurround = "mpeg_surround"
 }
 
+// MARK: - IgnoredFullLanguageTag
+
+/// Why a file's full language tag was not used (`MediaStream
+/// .ignoredFullLanguageTag`).
+public enum IgnoredFullLanguageTag: Codable, Sendable, Equatable {
+    /// Not a well-formed language tag, as the language policy's reader reads
+    /// it (`en_GB!x?a12`), or holding control characters: the text as the
+    /// file gives it, each control character shown as "�".
+    case notATag(String)
+    /// Longer than the most a track-list reader reads (`maximumBytes` —
+    /// `TrackListText.maximumBytes`): refused, never cut to a shorter tag,
+    /// which would be a different one.
+    case tooLong(maximumBytes: Int)
+}
+
 // MARK: - MediaStream
 
 /// Represents a single stream (video, audio, subtitle, or data) within a media file.
@@ -275,8 +290,85 @@ public struct MediaStream: Identifiable, Codable, Sendable {
     /// Duration of the stream in seconds. May differ from file duration for some streams.
     public var duration: TimeInterval?
 
-    /// BCP 47 language code for this stream (e.g., "en", "en-GB", "fr-FR").
+    /// The stream's language as a CANONICAL BCP 47 tag ("en", "en-GB",
+    /// "zh-Hant"), or `nil` when the file states none.
+    ///
+    /// The probe reads the file's value through the language policy's reader
+    /// (LANG-002, docs/standards/media-language-bcp47-policy.md): old
+    /// three-letter codes become tags (`eng` → `en`, `ger`/`deu` → `de`,
+    /// Matroska's `fre-ca` → `fr-CA`). A value that cannot be recognised is
+    /// stored as `und` — never guessed — with the original text kept in
+    /// `unrecognisedLanguage`. Before the policy work this held ffprobe's
+    /// raw text (usually a three-letter code) although it was documented as
+    /// BCP 47.
     public var language: String?
+
+    /// The file's language text when the policy's reader could not recognise
+    /// it (`language` is then `und`), kept so nothing is lost and a person can
+    /// fix it (COMPAT-040). `nil` when the language was read, or absent.
+    public var unrecognisedLanguage: String?
+
+    /// The text the file's language field holds, exactly as ffprobe read it
+    /// (`ger`, `fre-ca`, `romanian`) — which is what ffmpeg COPIES into an
+    /// output when it is given no language of its own. `language` is what
+    /// that text (or, for Matroska, the full-tag field) MEANS; this is what
+    /// it SAYS. The argument builder uses it to tell whether leaving a value
+    /// for ffmpeg to copy really keeps the language (`TrackLanguage
+    /// .languageWrite`). `nil` when the file states none, and for streams
+    /// described before this was kept (saved jobs) — then `language` stands
+    /// in for it. Sanitised by the probe, like the title.
+    ///
+    /// An EMPTY text means "ffmpeg copies nothing": a Matroska track whose
+    /// language comes from its full tag (`LanguageBCP47`) while its old
+    /// field says only `und`, which ffprobe hides — mkvmerge does that for
+    /// a language with no ISO 639-2 code (`abq`, `pnb`) and for tags
+    /// such as `und-Latn`. Leaving it `nil` there made the converter take
+    /// `language` as the text ffmpeg copies, so `abq` was noted "kept as
+    /// the source had it" while the output held no language (found in the
+    /// fourth independent review); now the tag is written as text instead.
+    public var languageAsStored: String?
+
+    /// `true` when this is a Matroska / WebM track whose FULL language tag
+    /// (`LanguageBCP47`) could not be read — the file's track list could not
+    /// be read or matched (see `MatroskaTrackList`) — while the file's writer
+    /// may have written one (anything but ffmpeg's own writer, or no writer
+    /// named). `language` then comes from the old three-letter field alone
+    /// and may say less than the file does (mkvmerge writes `chi` there for
+    /// Cantonese): the job's notes say so, and no automatic title is made
+    /// from it. `nil` otherwise, and for streams described before this
+    /// existed. Added in the language policy's third review round.
+    ///
+    /// Also `true` for a MOV or MP4 track whose file's own track list
+    /// (`QuickTimeTrackList`) could not be read or matched: its `elng` full
+    /// tag, and what its language NUMBER means to Apple's players (19 is
+    /// Traditional Chinese, though ffprobe says only `chi`), could not be
+    /// read either (since the stand-in review of round 5).
+    public var languageFullTagUnknown: Bool?
+
+    /// `true` when the probe read this track's language from its own old
+    /// Macintosh language NUMBER in a QuickTime movie — a MOV
+    /// (`QuickTimeTrackList.isQuickTimeFile`) — as Apple's players read it
+    /// (5 `sve` is Swedish). A MOV output keeps such a track's `sve` or
+    /// `iri` (Serili and Rigwe to every other program) only then, because
+    /// the output then says exactly what the source said
+    /// (`TrackLanguage.languageWrite`). `nil` otherwise, and for streams
+    /// described before this existed. Added after the stand-in review of
+    /// round 5 found a Matroska track's `sve` kept in a MOV as "the source's
+    /// own QuickTime code".
+    public var languageFromQuickTimeNumber: Bool?
+
+    /// A full language tag the file records for this track — Matroska's
+    /// `LanguageBCP47`, or a MOV / MP4 track's `elng` — that was NOT used,
+    /// and why: it is not a well-formed language tag, or it is longer than
+    /// the converter reads (refused, never cut). `language` then comes
+    /// from the old field, as if there were no full tag — a damaged full tag
+    /// never overrides a valid old field (COMPAT-030) — and the job's notes
+    /// say so. `nil` when there is no full tag, when it was used, and for
+    /// streams described before this existed. Added after the stand-in
+    /// review of round 5 found a damaged tag (`en_GB!x?a12`) replacing a
+    /// valid `eng`: the output held the damaged text under the note "kept
+    /// as the source had it".
+    public var ignoredFullLanguageTag: IgnoredFullLanguageTag?
 
     /// User-facing title/label for this stream (e.g., "Director's Commentary").
     public var title: String?
@@ -286,6 +378,27 @@ public struct MediaStream: Identifiable, Codable, Sendable {
 
     /// Whether this stream is forced (should be displayed regardless of user preference).
     public var isForced: Bool
+
+    /// Every role flag the file records for this stream (ffmpeg's
+    /// dispositions: original, commentary, SDH, captions, audio description,
+    /// text descriptions …). `isDefault` / `isForced` above repeat two of them
+    /// for existing callers. `nil` for streams described before this field
+    /// existed (saved data) — then only those two are known.
+    public var disposition: StreamDisposition?
+
+    /// For a picture attached to the file (cover art —
+    /// `disposition?.isAttachedPicture`): the file name the file gives it.
+    /// Matroska attachments carry one (`cover.jpg`); MP4 cover art has none.
+    /// Kept so a Matroska output can attach the picture again under the SAME
+    /// name — which matters, because Matroska's cover-art convention reads
+    /// meaning from the name (`cover.jpg`, `small_cover.jpg`,
+    /// `cover_land.jpg`). `nil` when the file gives none. Sanitised by the
+    /// probe, like the title.
+    public var attachmentFileName: String?
+
+    /// For an attached picture: the MIME type the file gives it
+    /// (`image/jpeg`), or `nil` when it gives none. See `attachmentFileName`.
+    public var attachmentMimeType: String?
 
     /// Whether this stream is enabled (some containers support disabled streams).
     public var isEnabled: Bool
@@ -368,9 +481,17 @@ public struct MediaStream: Identifiable, Codable, Sendable {
         bitrate: Int? = nil,
         duration: TimeInterval? = nil,
         language: String? = nil,
+        unrecognisedLanguage: String? = nil,
+        languageAsStored: String? = nil,
+        languageFullTagUnknown: Bool? = nil,
+        languageFromQuickTimeNumber: Bool? = nil,
+        ignoredFullLanguageTag: IgnoredFullLanguageTag? = nil,
         title: String? = nil,
         isDefault: Bool = false,
         isForced: Bool = false,
+        disposition: StreamDisposition? = nil,
+        attachmentFileName: String? = nil,
+        attachmentMimeType: String? = nil,
         isEnabled: Bool = true,
         width: Int? = nil,
         height: Int? = nil,
@@ -398,9 +519,17 @@ public struct MediaStream: Identifiable, Codable, Sendable {
         self.bitrate = bitrate
         self.duration = duration
         self.language = language
+        self.unrecognisedLanguage = unrecognisedLanguage
+        self.languageAsStored = languageAsStored
+        self.languageFullTagUnknown = languageFullTagUnknown
+        self.languageFromQuickTimeNumber = languageFromQuickTimeNumber
+        self.ignoredFullLanguageTag = ignoredFullLanguageTag
         self.title = title
         self.isDefault = isDefault
         self.isForced = isForced
+        self.disposition = disposition
+        self.attachmentFileName = attachmentFileName
+        self.attachmentMimeType = attachmentMimeType
         self.isEnabled = isEnabled
         self.width = width
         self.height = height

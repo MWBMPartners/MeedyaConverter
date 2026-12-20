@@ -49,11 +49,23 @@ struct SidebarView: View {
             // Tools section — editing, analysis, batch operations.
             Section("Tools") {
                 sidebarLabel(for: .burn)
+                // MakeMKV rip flow (#503, slice 4b) is hidden in App Store
+                // builds (see `NavigationItem.unavailable`) — same guard
+                // shape as Vector Conversion / ProRes-to-Vector below, so
+                // the hardcoded list here and that set can never disagree.
+                if NavigationItem.makemkvRip.isAvailable {
+                    sidebarLabel(for: .makemkvRip)
+                }
+                // Not gated: the saved-table-of-contents path needs no raw
+                // device access, and the drive path fails honestly where
+                // cdrdao is absent — the same posture as Burn above.
+                sidebarLabel(for: .discIdentify)
                 sidebarLabel(for: .trimEdit)
                 sidebarLabel(for: .analyze)
                 sidebarLabel(for: .metadataTags)
                 sidebarLabel(for: .batchRename)
                 sidebarLabel(for: .concatenation)
+                sidebarLabel(for: .stabilization)
                 sidebarLabel(for: .watermark)
                 sidebarLabel(for: .multiOutput)
                 sidebarLabel(for: .conditionalRules)
@@ -63,13 +75,21 @@ struct SidebarView: View {
                 sidebarLabel(for: .duplicateFinder)
             }
 
-            // Images & Audio section — image/vector conversion, cropping,
-            // background removal, and voice isolation.
+            // Images & Audio section — image conversion, cropping,
+            // background removal, and voice isolation. Vector Conversion /
+            // ProRes-to-Vector are App-Store-hidden (see
+            // `NavigationItem.unavailable`) — the `if isAvailable` guard
+            // below means the hardcoded list here and that set can never
+            // disagree about what's actually reachable.
             Section("Images & Audio") {
                 sidebarLabel(for: .images)
+                if NavigationItem.vectorConversion.isAvailable {
+                    sidebarLabel(for: .vectorConversion)
+                }
+                if NavigationItem.proresVector.isAvailable {
+                    sidebarLabel(for: .proresVector)
+                }
                 sidebarLabel(for: .animatedImage)
-                sidebarLabel(for: .vectorConversion)
-                sidebarLabel(for: .proresVector)
                 sidebarLabel(for: .smartCrop)
                 sidebarLabel(for: .backgroundRemoval)
                 sidebarLabel(for: .voiceIsolation)
@@ -101,7 +121,6 @@ struct SidebarView: View {
                 sidebarLabel(for: .sftp)
                 sidebarLabel(for: .podcastFeed)
                 sidebarLabel(for: .teamProfile)
-                sidebarLabel(for: .cloudSync)
             }
         }
         .listStyle(.sidebar)

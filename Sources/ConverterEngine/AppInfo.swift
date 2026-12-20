@@ -22,11 +22,11 @@ public enum AppInfo {
         // MARK: Bundle Identifiers
 
         /// Bundle ID for Apple App Store distribution (sandboxed, FFmpegKit, no Sparkle).
-        public static let appStoreBundleId = "Ltd.MWBMpartners.MeedyaConverter.Lite"
+        public static let appStoreBundleId = "com.MeedyaSuite.MeedyaConverter.Lite"
 
         /// Bundle ID for direct distribution (macOS, Windows, Linux).
         /// Hardened runtime, system FFmpeg via Process, Sparkle updates.
-        public static let directBundleId = "Ltd.MWBMpartners.MeedyaConverter"
+        public static let directBundleId = "com.MeedyaSuite.MeedyaConverter"
 
         /// The active bundle ID for the current build configuration.
         /// App Store builds use the `.Lite` suffix; all other platforms share the direct ID.
@@ -40,7 +40,7 @@ public enum AppInfo {
 
         /// Shared App Group identifier for data sharing between App Store and direct builds.
         /// Allows users to switch distribution channels without losing profiles/settings.
-        public static let appGroupId = "group.Ltd.MWBMpartners.MeedyaConverter"
+        public static let appGroupId = "group.com.MeedyaSuite.MeedyaConverter"
 
         // MARK: Application Metadata
 
@@ -71,12 +71,14 @@ public enum AppInfo {
     ///     is loaded by `swift test` or the `meedya-convert` CLI without a
     ///     packaged `.app` bundle).
     ///
-    /// Both sinks are kept in sync by `Scripts/build/sync-app-info-version.sh`,
-    /// which CI invokes before every build. Run it manually after editing
-    /// `VERSION`:
-    /// ```
-    /// ./Scripts/build/sync-app-info-version.sh
-    /// ```
+    /// The packaged `.app` reads its version from `Info.plist` at runtime, so
+    /// the GUI/About panel always shows the real (tag-driven) version. The
+    /// `meedya-convert` CLI has no `Info.plist`, so it uses `fallbackNumber`.
+    /// For a RELEASE build, `release.yml` rewrites the `fallbackNumber` line
+    /// below (anchored by the `// sync-app-info-version: fallbackNumber`
+    /// marker) to the tag version BEFORE compiling, so the CLI reports the
+    /// release version too. For dev/test builds `fallbackNumber` is a
+    /// placeholder and the CLI reports it verbatim.
     ///
     /// The historical hard-coded `"Alpha"` development-status suffix has been
     /// removed; pre-release status (e.g. `0.1.0-alpha`, `0.1.0-beta.3`) should
@@ -88,9 +90,9 @@ public enum AppInfo {
         /// Fallback semantic version (X.Y.Z[-pre]) used when
         /// `CFBundleShortVersionString` is unavailable from `Bundle.main`.
         ///
-        /// **Keep this in sync with `VERSION`** — `sync-app-info-version.sh`
-        /// rewrites this line automatically; the marker comment below is the
-        /// anchor the script greps for.
+        /// For release builds `release.yml` rewrites this line to the tag
+        /// version before compiling; the marker comment below is the anchor it
+        /// seds on. Edit both this value and `VERSION` together for dev builds.
         // sync-app-info-version: fallbackNumber
         public static let fallbackNumber = "0.1.0"
 

@@ -79,16 +79,20 @@ Yes. Use passthrough mode (remux) to copy all streams to a new container without
 | Probe / inspect | Yes | Yes | Yes |
 | Batch encoding | Limited | Yes | Yes |
 | Custom profiles | -- | Yes | Yes |
-| Encoding pipelines | -- | Yes | Yes |
+| Encoding pipelines¹ | -- | Yes | Yes |
 | Scheduled encoding | -- | Yes | Yes |
 | Watch folders | -- | Yes | Yes |
 | Cloud uploads | -- | Yes | Yes |
 | Media server notifications | -- | Yes | Yes |
 | VMAF/SSIM quality metrics | -- | -- | Yes |
-| DCP creation | -- | -- | Yes |
-| AI upscaling | -- | -- | Yes |
+| DCP creation³ | -- | -- | Yes |
+| AI upscaling² | -- | -- | Yes |
 
 Exact tier assignments may change before release.
+
+¹ Entitlement-gated, but not yet functional for anyone at any tier — see "What is an encoding pipeline?" below.
+² Entitlement-gated, but not yet reachable from any UI or CLI at any tier — the upscaling engine exists in `ConverterEngine` with no caller. See the User Guide's AI Upscaling section.
+³ Entitlement-gated, but not yet reachable from any UI or CLI at any tier — `DCPGenerator` exists in `ConverterEngine` with no caller.
 
 ### How do I restore a purchase?
 
@@ -129,7 +133,10 @@ Hardware encoders (VideoToolbox, NVENC) are generally slightly lower quality tha
 
 ### Can I encode multiple files at once?
 
-Yes. The encoding queue supports multiple concurrent jobs (configurable concurrency limit). In the CLI, use `meedya-convert batch` with the `--dir` or `--job-file` options.
+You can always queue multiple files — whether more than one is *encoding at the same time* depends on which tool you use:
+
+- **GUI:** the encoding queue can run more than one job at once, but only when the **Parallel Encoding** entitlement is active and the Max Concurrent Jobs setting is raised above its default of 1. Without both, the queue is strictly sequential — one job encodes at a time.
+- **CLI:** `meedya-convert batch` (with `--dir` or `--job-file`) is a convenience for encoding many files or jobs in a single invocation, not concurrent encoding — both modes process every file/job strictly one after another. There is currently no CLI flag for concurrent batch encoding; run several `meedya-convert encode`/`batch` processes in parallel yourself (e.g. with `xargs -P` or `&` background jobs) if you want that.
 
 ### Can I estimate file size before encoding?
 
@@ -141,7 +148,7 @@ Yes. MeedyaConverter provides file size estimation based on target bitrate, CRF 
 
 ### What is an encoding pipeline?
 
-An encoding pipeline chains multiple encoding steps into a single automated workflow. For example, you could encode a source to a 4K master, then downscale to 1080p for web, extract audio to FLAC, and generate HLS manifests -- all in one pipeline.
+A pipeline is a sequence of steps (encode, extract thumbnail, generate preview GIF, extract audio, probe/verify) that you assemble in the Pipeline Editor. **It's a builder only today, not an automated workflow** — nothing in the app currently executes a saved pipeline, and the editor's Save action has no handler wired up, so a pipeline you build is discarded when you close the editor. See the User Guide's [Encoding Pipelines](User-Guide#encoding-pipelines) section for the details.
 
 ### Can I schedule encodes for later?
 
@@ -200,12 +207,74 @@ No. MeedyaConverter does not collect analytics, telemetry, or usage data. All en
 
 Only for:
 
-- **Auto-update checks** (Sparkle, direct distribution only).
+- **Auto-update checks** — Sparkle, plus GitHub Releases and, when the integrated-apps API is configured, remote update channels and feature flags (`AppUpdateChecker`, `GitHubReleaseChecker`, `IntAppsAPIClient`).
 - **Cloud uploads** (only when you explicitly configure and trigger an upload to your own cloud storage).
-- **Metadata lookup** (optional, when you request metadata from MusicBrainz, TMDB, etc.).
+- **Webhooks and media-server notifications** (only when you configure them as post-encode actions).
 - **Subscription verification** (StoreKit/RevenueCat for purchase validation).
 
-MeedyaConverter never sends your media files, encoding settings, or usage patterns to any server.
+- **Metadata lookup**, but only when *you* click "Look Up…" in the Metadata Tag
+  Editor. For a music file it sends your search terms (title/artist) to
+  `musicbrainz.org`; for a video file it sends the title and year you typed to
+  `api.themoviedb.org`, using the TMDB key you added yourself in Settings ›
+  Metadata. With no key stored, the film lookup makes no requests at all and
+  says so instead. The remaining keyed providers (TheTVDB, Discogs, FanArt.tv,
+  OMDb, OpenSubtitles) are still not wired, so they make no requests.
+- **Automatic tagging while converting** (Settings › Metadata › "Tag files
+  automatically while converting"), **off by default**. When you switch it
+  on, every file converted from the queue, a watch folder, a scheduled job,
+  or AppleScript is looked up on its way through the encoder — no click
+  needed. A video's title (and year, if known) goes to `api.themoviedb.org`
+  using the same TMDB key as above; a music file's title and artist go to
+  `musicbrainz.org`. With no TMDB key saved, films are skipped (the Activity Log says so) and
+  nothing is sent for them — the switch still works for music. Encoding
+  pipelines and the `meedya-convert` command-line tool never do this,
+  whatever the switch says, because they build their own encoder without a
+  settings source. A lookup is capped at about 30 seconds and can never make
+  the encode fail or wait longer than that — if it is slow, unreachable, or
+  not confident enough about the match, the file is converted exactly as it
+  would have been with the switch off, and the Activity Log says what
+  happened.
+- **Disc identification and MeedyaDB contributions**, described in
+  [Disc Tools](Disc-Tools.md). A music disc's identification asks MusicBrainz
+  about its track layout. A film disc's identification — Identify on the
+  MakeMKV Rip screen — sends text taken from the disc's name (plus any year
+  written into that name) to `api.themoviedb.org`, using the same TMDB key,
+  and makes no request at all without one. Contributing what was learned to
+  MeedyaDB is a separate step, off until you switch it on.
+
+MeedyaConverter never sends your media *files*, encoding settings, or usage
+patterns to any server. A lookup — whether you triggered it by clicking "Look
+Up…" or it ran automatically because auto-tagging is switched on — sends only
+a title, year and/or artist, never the file itself.
+
+### Will auto-tagging overwrite my tags?
+
+No. "Tag files automatically while converting" only ever **adds** a tag the
+file doesn't already have. A tag the file (or the job) already carries is
+never replaced, the file's name is never changed, and an existing `.nfo`
+sidecar is never overwritten — if one is already there, it is left exactly as
+it is.
+
+### Does a settings file contain my passwords?
+
+No. Settings › Import & Export (and the matching `meedya-convert settings
+export`/`import` commands) writes a JSON file made up only of settings that
+have been individually decided, in advance, as safe to write. A password, an
+API key, a token, a webhook address, or a hook is never on that list, so none
+of them are ever written — not blanked out afterwards, simply never
+considered for export in the first place. That covers your TMDB and MeedyaDB
+keys, your media server key, your SMTP password, SFTP and cloud storage
+credentials, and your webhook address and headers, all of which stay in the
+Keychain (or, for the webhook, are simply left out) and are never read by
+this feature.
+
+The file does record, by name only and never by value, which of these you
+had already set up on the exporting Mac — for example "a TMDB key was
+saved" — so that importing it on another Mac can tell you exactly what still
+needs entering there, without ever having looked at a real secret to work
+that out. See [Settings: Import & Export](../Sources/MeedyaConverter/Resources/Help/settings-transfer.md)
+(also in the app's own Help) for the full list of what never travels and
+why.
 
 ### Does MeedyaConverter include DRM?
 

@@ -10,7 +10,7 @@ document is the authoritative, step-by-step runbook for cutting a
 Direct release, driven entirely by `.github/workflows/release.yml`.
 
 This document does **not** cover the Mac App Store / TestFlight path
-(the `Ltd.MWBMpartners.MeedyaConverter.Lite` build using the
+(the `com.MeedyaSuite.MeedyaConverter.Lite` build using the
 `Mac Distribution` / `Apple Distribution` cert family and Apple's
 `testflight.yml` workflow) — see
 [`app-store-submission.md`](app-store-submission.md) for that.
@@ -120,7 +120,7 @@ writing:
   `CFBundleVersion`).
 - **App bundle assembly** — copies the universal binary into
   `MeedyaConverter.app/Contents/MacOS/`, then copies the SwiftPM
-  resource bundle `MeedyaConverter_MeedyaConverter.bundle` (Assets,
+  resource bundle `MeedyaConverter_MeedyaConverterCore.bundle` (Assets,
   the AppleScript `.sdef`, bundled Help Markdown) into
   `Contents/Resources` — **fail-closed** if it's missing, added for
   #429 after a prior release silently shipped without it. Generates

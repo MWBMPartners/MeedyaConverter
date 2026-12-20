@@ -14,8 +14,15 @@ import ConverterEngine
 /// Full metadata tag editing interface for media files.
 ///
 /// Provides a table of key-value pairs with add/edit/remove capabilities,
-/// artwork preview and change, batch tag editing, tag templates for
-/// common workflows, and common tag suggestions via auto-complete.
+/// artwork preview and change, tag templates for common workflows, and
+/// common tag suggestions via auto-complete. Operates on the single selected
+/// file — multi-file batch tag editing is not yet implemented (#320).
+///
+/// Also provides a "Look Up…" action that searches MusicBrainz recordings
+/// from the file's title/artist (`MusicBrainzLookupSheet` →
+/// `MusicBrainzLookupService`) and applies a chosen match to the tag table
+/// via `MusicBrainzTagMapping.applying` (#205); the user still reviews and
+/// writes the result via the existing "Write Tags…" path.
 ///
 /// Phase 6 — Full Metadata Tag Editor (Issue #320)
 struct MetadataTagEditorView: View {
@@ -46,6 +53,12 @@ struct MetadataTagEditorView: View {
 
     /// Whether the tag edit sheet is presented.
     @State private var showingEditor = false
+
+    /// Whether the MusicBrainz lookup sheet is presented.
+    @State private var showingLookup = false
+    /// The film lookup (#205). A separate flag rather than an enum so the
+    /// existing music sheet's presentation is untouched.
+    @State private var showingTMDBLookup = false
 
     /// Whether editing an existing tag (true) or adding a new one (false).
     @State private var isEditingExisting = false
@@ -95,6 +108,24 @@ struct MetadataTagEditorView: View {
         VStack(spacing: 0) {
             // Toolbar
             controlsBar
+                .sheet(isPresented: $showingLookup) {
+                    let seed = MusicBrainzTagMapping.seedQuery(tags: tags, filename: viewModel.selectedFile?.fileName ?? "")
+                    MusicBrainzLookupSheet(
+                        initialTitle: seed.title,
+                        initialArtist: seed.artist ?? "",
+                        preferredAlbum: seed.album,
+                        fileDurationSeconds: viewModel.selectedFile?.duration,
+                        onApply: applyLookupMatch
+                    )
+                }
+                .sheet(isPresented: $showingTMDBLookup) {
+                    let seed = TMDBTagMapping.seedQuery(tags: tags, filename: viewModel.selectedFile?.fileName ?? "")
+                    TMDBLookupSheet(
+                        initialTitle: seed.title,
+                        initialYear: seed.year,
+                        onApply: applyTMDBMatch
+                    )
+                }
 
             Divider()
 
@@ -126,6 +157,30 @@ struct MetadataTagEditorView: View {
         .onDisappear {
             cancelWrite()
         }
+        // Read path (#320): the editor previously started EMPTY and could only
+        // OVERWRITE tags. Seed the table from the selected file's already
+        // ffprobe-parsed metadata (MediaFile.metadata) so existing tags are
+        // visible and editable, not silently discarded. Reseed when the file
+        // changes; on first appearance only if the user has not already started.
+        .onAppear {
+            if tags.isEmpty { seedTagsFromSelectedFile() }
+        }
+        .onChange(of: viewModel.selectedFile?.fileURL) { _, _ in
+            seedTagsFromSelectedFile()
+        }
+    }
+
+    /// Populate the tag table from `viewModel.selectedFile.metadata` (the
+    /// ffprobe-parsed tags), sorted by key for a stable display. No selected
+    /// file clears the table.
+    private func seedTagsFromSelectedFile() {
+        guard let metadata = viewModel.selectedFile?.metadata else {
+            tags = []
+            return
+        }
+        tags = metadata
+            .sorted { $0.key.lowercased() < $1.key.lowercased() }
+            .map { MediaTag(key: $0.key, value: $0.value) }
     }
 
     // MARK: - Controls Bar
@@ -166,6 +221,35 @@ struct MetadataTagEditorView: View {
             }
             .disabled(tags.isEmpty)
             .accessibilityLabel("Clear all metadata tags")
+
+            Divider()
+                .frame(height: 16)
+
+            // One button, two databases: asking the user to know whether
+            // their file is "a MusicBrainz thing" or "a TMDB thing" would be
+            // making our plumbing their problem, so clicking it picks by file
+            // type. But the menu keeps BOTH reachable — a music video is an
+            // .mp4 of a song, and routing purely by type would leave it no way
+            // to reach MusicBrainz at all.
+            Menu {
+                Button("Look Up on TMDB\u{2026} (films)") { showingTMDBLookup = true }
+                Button("Look Up on MusicBrainz\u{2026} (music)") { showingLookup = true }
+            } label: {
+                Label("Look Up\u{2026}", systemImage: "magnifyingglass")
+            } primaryAction: {
+                if looksLikeVideo {
+                    showingTMDBLookup = true
+                } else {
+                    showingLookup = true
+                }
+            }
+            .menuStyle(.button)
+            .disabled(viewModel.selectedFile == nil || isWriting)
+            .accessibilityLabel(
+                looksLikeVideo
+                    ? "Look up film details on TMDB, or choose another database"
+                    : "Look up metadata on MusicBrainz, or choose another database"
+            )
 
             Spacer()
 
@@ -459,9 +543,13 @@ struct MetadataTagEditorView: View {
                 .font(.title3)
                 .foregroundStyle(.secondary)
 
+            // Names the database the button will ACTUALLY use, which now
+            // depends on the file. Saying "MusicBrainz" in front of a film
+            // would send the user looking for a music database.
             Text(
-                "Add tags manually, use a template, or click a "
-                + "common tag suggestion below."
+                "Add tags manually, use a template, click a common tag "
+                + "suggestion below, or use Look Up… to fetch them from "
+                + (looksLikeVideo ? "TMDB." : "MusicBrainz.")
             )
             .font(.caption)
             .foregroundStyle(.tertiary)
@@ -473,6 +561,42 @@ struct MetadataTagEditorView: View {
     }
 
     // MARK: - Actions
+
+    /// Whether the selected file is a film rather than music.
+    ///
+    /// ⚠️ NOT `hasVideo`: ffprobe reports embedded cover art as a video
+    /// stream, so that would send every artwork-tagged MP3 to the film
+    /// database. `looksLikeVideoContent` excludes still-image streams and
+    /// also requires a container that can actually hold video.
+    private var looksLikeVideo: Bool {
+        viewModel.selectedFile?.looksLikeVideoContent ?? false
+    }
+
+    /// Merge a chosen TMDB match into the tag table (pure mapping in
+    /// `TMDBTagMapping.applying`); the user still reviews and writes via
+    /// "Write Tags…". Nothing touches the file here.
+    private func applyTMDBMatch(_ result: MetadataResult, includeIdentifiers: Bool) {
+        tags = TMDBTagMapping.applying(result, to: tags, includeIdentifiers: includeIdentifiers)
+        selectedTagID = nil
+        viewModel.appendLog(
+            .info,
+            "TMDB match applied: \(result.title) (\(result.externalId))",
+            category: .metadata
+        )
+    }
+
+    /// Merge a chosen MusicBrainz match into the tag table (pure mapping in
+    /// `MusicBrainzTagMapping.applying`); the user still reviews and writes via
+    /// "Write Tags…". Nothing touches the file here.
+    private func applyLookupMatch(
+        _ match: MusicBrainzRecordingMatch,
+        release: MusicBrainzRecordingMatch.Release?,
+        includeIdentifiers: Bool
+    ) {
+        tags = MusicBrainzTagMapping.applying(match, release: release, to: tags, includeIdentifiers: includeIdentifiers)
+        selectedTagID = nil
+        viewModel.appendLog(.info, "MusicBrainz match applied: \(match.artist) – \(match.title) (\(match.id))", category: .metadata)
+    }
 
     /// Prepares the editor sheet for adding a new tag.
     private func prepareAddTag() {

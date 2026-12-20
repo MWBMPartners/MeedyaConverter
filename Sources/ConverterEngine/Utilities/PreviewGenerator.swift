@@ -18,12 +18,13 @@ import Foundation
 ///
 /// Usage:
 /// ```swift
-/// let args = PreviewGenerator.buildPreviewArguments(
+/// let args = try PreviewGenerator.buildPreviewArguments(
 ///     inputPath: "/path/to/source.mkv",
 ///     outputPath: PreviewGenerator.previewOutputPath(for: sourceURL).path,
 ///     profile: selectedProfile,
 ///     startTime: 30.0,
-///     duration: 8.0
+///     duration: 8.0,
+///     sourceStreams: sourceFile.streams
 /// )
 /// // Execute args with FFmpegProcessController...
 /// ```
@@ -60,14 +61,40 @@ public struct PreviewGenerator: Sendable {
     ///   - profile: The encoding profile whose settings should be applied.
     ///   - startTime: Start time (in seconds) within the source to begin the preview.
     ///   - duration: Duration (in seconds) of the preview segment.
+    ///   - sourceStreams: The source's streams, as probing found them (the
+    ///     app passes the imported file's). With them the preview places
+    ///     stream choices, per-stream settings, track order and languages on
+    ///     the right output tracks, exactly as the full encode does. `nil`
+    ///     when they could not be read.
+    ///   - attachedPictureFiles: Copies of the cover art a Matroska output
+    ///     attaches (`picturesNeedingCopies`, made with
+    ///     `AttachedPictures.copyPictures`) — the same picture step as the
+    ///     full encode, so the preview has the same streams as a real run.
+    ///     Without them a Matroska preview leaves the cover out, where a real
+    ///     run attaches it.
+    ///
+    /// The job's notes (what the output keeps differently from the source)
+    /// are NOT produced here: a preview is a throwaway clip for judging
+    /// quality, and the full encode reports them when it runs. What the
+    /// preview must not do is produce a different set of streams from a real
+    /// run — which is why it takes the picture copies.
     /// - Returns: An array of FFmpeg CLI arguments (not including the binary path).
+    /// - Throws: `EncodingEngineError.streamSelectionInvalid` — the same
+    ///   error the full encode refuses with — when the profile's stream
+    ///   settings cannot be applied to this file, including when
+    ///   `sourceStreams` is `nil` and the profile has per-stream settings
+    ///   (they would be dropped or land on the wrong track). Until the
+    ///   language policy's second review round this was built without the
+    ///   source's streams at all, so a preview could differ from the encode.
     public static func buildPreviewArguments(
         inputPath: String,
         outputPath: String,
         profile: EncodingProfile,
         startTime: TimeInterval,
-        duration: TimeInterval
-    ) -> [String] {
+        duration: TimeInterval,
+        sourceStreams: [MediaStream]?,
+        attachedPictureFiles: [Int: URL] = [:]
+    ) throws -> [String] {
         // Clamp duration to allowed range.
         let clampedDuration = min(max(duration, minimumDuration), maximumDuration)
 
@@ -75,7 +102,13 @@ public struct PreviewGenerator: Sendable {
         // of the full encode, then inject seek/duration flags.
         let inputURL = URL(fileURLWithPath: inputPath)
         let outputURL = URL(fileURLWithPath: outputPath)
-        let builder = profile.toArgumentBuilder(inputURL: inputURL, outputURL: outputURL)
+        var builder = profile.toArgumentBuilder(inputURL: inputURL, outputURL: outputURL)
+        builder.sourceStreams = sourceStreams
+        builder.attachedPictureFiles = attachedPictureFiles
+        let problems = builder.streamSelectionProblems()
+        guard problems.isEmpty else {
+            throw EncodingEngineError.streamSelectionInvalid(problems)
+        }
 
         // Inject seek-before-input and duration flags into the extra arguments.
         // FFmpeg processes -ss before -i for fast input seeking and -t limits output duration.
@@ -113,6 +146,23 @@ public struct PreviewGenerator: Sendable {
         }
 
         return args
+    }
+
+    /// The cover art a preview with these settings must copy out of the
+    /// source before `buildPreviewArguments` (a Matroska output keeps a
+    /// picture only as an attachment — see `AttachedPictures`), with the
+    /// file extension each copy should have. Empty for every other output.
+    public static func picturesNeedingCopies(
+        inputPath: String,
+        outputPath: String,
+        profile: EncodingProfile,
+        sourceStreams: [MediaStream]?
+    ) -> [(streamIndex: Int, fileExtension: String)] {
+        var builder = profile.toArgumentBuilder(
+            inputURL: URL(fileURLWithPath: inputPath), outputURL: URL(fileURLWithPath: outputPath)
+        )
+        builder.sourceStreams = sourceStreams
+        return builder.attachedPicturesNeedingCopies()
     }
 
     // MARK: - Output Path

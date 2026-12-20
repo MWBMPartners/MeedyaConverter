@@ -78,7 +78,7 @@ jobs:
       #   - Generate a changelog from recent commits
       # ---------------------------------------------------------------------
       - name: Checkout repository
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
@@ -94,7 +94,7 @@ jobs:
       # Step 4: Cache SPM dependencies
       # ---------------------------------------------------------------------
       - name: Cache SPM dependencies
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: .build
           key: ${{ runner.os }}-spm-prerelease-${{ hashFiles('Package.swift', 'Package.resolved') }}
@@ -116,6 +116,25 @@ jobs:
       # ---------------------------------------------------------------------
       - name: Build (release)
         run: swift build -c release
+
+      # ---------------------------------------------------------------------
+      # Step 6b: Check the language policy's data bundle was built
+      # ---------------------------------------------------------------------
+      # The command-line tool needs MeedyaConverter_MediaLanguagePolicy.bundle
+      # beside it (the language policy's reference data, MWBM-MEDIA-LANG);
+      # Step 11 packages the two together and fails if the bundle is
+      # missing. That check used to be the ONLY one, and it runs AFTER Step
+      # 10 has pushed the release tag — so a missing bundle left a pushed tag
+      # with no release behind it. Checking here, before anything is tagged,
+      # stops the run while nothing has been published.
+      # ---------------------------------------------------------------------
+      - name: Check the language policy data bundle
+        run: |
+          if [ -f .build/release/meedya-convert ] && [ ! -d .build/release/MeedyaConverter_MediaLanguagePolicy.bundle ]; then
+            echo "::error::SwiftPM resource bundle missing at .build/release/MeedyaConverter_MediaLanguagePolicy.bundle"
+            exit 1
+          fi
+          echo "Language policy data bundle present (or no command-line tool was built)."
 
       # ---------------------------------------------------------------------
       # Step 7: Run tests
@@ -246,6 +265,14 @@ jobs:
           if [ -f .build/release/meedya-convert ]; then
             cp .build/release/meedya-convert release-artifacts/
             echo "Copied meedya-convert CLI binary to release-artifacts/"
+            # The language policy's data bundle must sit NEXT TO the binary
+            # (the tool looks in its own folder). Fail closed if it is missing.
+            if [ -d .build/release/MeedyaConverter_MediaLanguagePolicy.bundle ]; then
+              cp -R .build/release/MeedyaConverter_MediaLanguagePolicy.bundle release-artifacts/
+            else
+              echo "::error::SwiftPM resource bundle missing at .build/release/MeedyaConverter_MediaLanguagePolicy.bundle"
+              exit 1
+            fi
           else
             echo "No CLI binary found -- creating placeholder artifact"
             echo "MeedyaConverter ${VERSION} (${CHANNEL})" > release-artifacts/VERSION.txt
