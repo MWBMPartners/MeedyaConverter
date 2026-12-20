@@ -113,11 +113,13 @@ jobs:
 
     steps:
       # Step 1: Check out the repository. For a scheduled scan of a non-default
-      # branch, check out THAT branch; otherwise the default ref for the event.
+      # branch, check out THAT branch; otherwise the commit that triggered the run (an empty ref
+      # cannot be used: `cond && '' || x` always falls through to x, so the
+      # checkout looked for a branch called "default").
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ matrix.branch == 'default' && '' || matrix.branch }}
+          ref: ${{ matrix.branch == 'default' && github.sha || matrix.branch }}
 
       # Step 2 (scheduled non-default scans only): the commit and ref the
       # results must be attached to, so they appear against that branch in the
