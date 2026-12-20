@@ -10,7 +10,7 @@ document is the authoritative, step-by-step runbook for cutting a
 Direct release, driven entirely by `.github/workflows/release.yml`.
 
 This document does **not** cover the Mac App Store / TestFlight path
-(the `Ltd.MWBMpartners.MeedyaConverter.Lite` build using the
+(the `com.MeedyaSuite.MeedyaConverter.Lite` build using the
 `Mac Distribution` / `Apple Distribution` cert family and Apple's
 `testflight.yml` workflow) — see
 [`app-store-submission.md`](app-store-submission.md) for that.

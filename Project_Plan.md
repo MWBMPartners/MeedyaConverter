@@ -13,6 +13,18 @@ MeedyaConverter is a professional-grade, cross-platform media conversion applica
 
 ---
 
+## Preservation and track-assembly planning requirements
+
+Treat lossless multi-source track assembly and Subler-style tagging/track editing as a core planning use case alongside transcoding and streaming. Consult [the preservation and track-relationship development requirements](docs/MP4-Remux-Preservation-Plan.md) before scoping remuxing, metadata, timeline handling, backend integration or job-completion behaviour.
+
+The requirements cover ordered track selection; TrueHD and codec-header validation; audio priming, offsets and explicit stretch; stereoscopic/MV-HEVC and HDR/Dolby Vision signalling; native versus archived track flags; Kodi XML/NFO and conventional/custom metadata; artwork and subtitle handoff; audio fallback, alternate groups, subtitle followers and forced-subtitle/chapter references; and transactional execution with independently verified results.
+
+These are proposed development requirements and acceptance criteria, not claims of implemented feature support. Derive implementation tasks and regression fixtures from the linked coverage matrix. Preserve cross-platform capability differences explicitly and keep player-tested compatibility separate from structural/sample verification.
+
+Use the [exploration and expansion programme](docs/MP4-Remux-Preservation-Plan.md#exploration-and-expansion-programme) to plan discovery work. Establish preservation previews and safe-editing contracts first, then prioritize edition-aware synchronization and incremental MP4 editing. The programme also defines capability inspection, metadata round trips, track relationship editing, compatibility testing, verification levels, reproducible job bundles, reusable assembly recipes and temporary-storage management, with bounded prototypes and acceptance gates before implementation commitments.
+
+---
+
 ## 🏗️ Technical Architecture
 
 ### Platform Strategy
@@ -888,3 +900,14 @@ The macOS App Store has specific guidelines that may affect certain features:
 ---
 
 Last updated: 2026-04-03
+
+## Hidden lead-in frames: full support required
+
+Added 1 December 2026. Tracked in [#560](https://github.com/MWBMPartners/MeedyaConverter/issues/560), under the preservation plan [#551](https://github.com/MWBMPartners/MeedyaConverter/issues/551).
+
+MeedyaConverter must support hidden lead-in frames **fully**. These are pictures stored in an MP4 or MOV file only so that later pictures can be decoded. The file's edit list says they are never shown. Files cut or joined at an exact frame without re-encoding use them, in the middle of the file as well as at the start.
+
+- Inspection, previews, trimming, joining and verification use the shown pictures.
+- Re-encoded output holds only the shown pictures, with sound in step.
+- Copying into MP4 or MOV keeps every edit list entry, checked on the written file.
+- Output to a format that cannot hide pictures never exposes them silently: tell the user and let them choose.

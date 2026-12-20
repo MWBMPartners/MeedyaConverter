@@ -1,0 +1,80 @@
+# =============================================================================
+# MeedyaConverter — OpenSSF Scorecard (supply-chain security health check)
+# Copyright © 2026 MWBM Partners Ltd. All rights reserved.
+#
+# Free for public repositories. Scorecard grades the repo against a set of
+# supply-chain practices (branch protection, pinned dependencies, token
+# permissions, dependency-update tooling, signed releases, ...) and uploads
+# the findings to the Security tab (Code scanning) so they are tracked and
+# can be dismissed with a reason like any other alert.
+#
+# EXPECT NOISE ON THE FIRST RUN. Some findings are informational for a repo
+# this size (e.g. "Fuzzing", "CII-Best-Practices") and a few describe choices
+# this repo has made on purpose (action references pinned to version tags
+# rather than commit SHAs — see SECURITY.md F-010 / G-015). Dismiss those
+# with a reason; do not weaken the workflow to silence them.
+#
+# Runs from the default branch (`main`) only: GitHub schedules and
+# `branch_protection_rule` events only fire there, and Scorecard reports on
+# the repository as a whole rather than per branch.
+#
+# ONLY the steps below are permitted when `publish_results: true` (Scorecard
+# verifies the workflow). Do not add other steps to this job.
+# =============================================================================
+
+name: OpenSSF Scorecard
+
+on:
+  # Re-run when branch protection rules change, so the score stays current.
+  branch_protection_rule:
+  # Weekly, on Tuesday (Monday is already busy: Dependabot, CodeQL).
+  schedule:
+    - cron: '30 6 * * 2'
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# Least privilege at the top; the job below adds only what it needs.
+permissions: read-all
+
+concurrency:
+  group: scorecard-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analysis:
+    name: Scorecard analysis
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      # Upload the results to the Security tab.
+      security-events: write
+      # Publish results to the OpenSSF API so a badge can be shown.
+      id-token: write
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Run analysis
+        uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        with:
+          results_file: results.sarif
+          results_format: sarif
+          publish_results: true
+
+      # Keep a copy of the raw results for 5 days (useful when triaging).
+      - name: Upload results as an artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: scorecard-sarif
+          path: results.sarif
+          retention-days: 5
+
+      - name: Upload to the Security tab
+        uses: github/codeql-action/upload-sarif@819595899d1cfe1cc8699600736abce75d59edb3 # v4
+        with:
+          sarif_file: results.sarif

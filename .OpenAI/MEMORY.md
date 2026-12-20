@@ -161,6 +161,39 @@
   `@AppStorage` + `.onChange`, as `DiscIdentifyView` already did. #507 filed for a
   MINOR: `.incomplete` MeedyaDB readiness is collapsed into a Bool, so a
   half-configured setup reports "wasn't requested" when it was.
+- **"SAME AS NetPLAYERapp / Go2My.Link", 14 Dec:** both are PRIVATE, so GitHub's scanners are NOT free there
+  (Go2My.Link: secret scanning/push protection/code security all OFF); their free checks are CI linters + a four-tier
+  Dependabot. MeedyaConverter is PUBLIC (scanners free), so nothing was missing; two real lessons applied: backport
+  now triggers on `push` to `main` (NOT `pull_request_target` — blocked by policy / read-only token seen in the
+  siblings) and **every action is pinned to a commit SHA** (found `dependency-review-action@v5` was a moving branch).
+  If MeedyaConverter ever goes private, CodeQL / dependency review / secret scanning / Scorecard upload stop working
+  free — see `docs/Security-Automation.md` §3a.
+- **SECURITY + DEPENDENCY AUTOMATION, 14 Dec (owner):** guide = `docs/Security-Automation.md`.
+  Repo is public (free features). **There is no `release-candidate` BRANCH (RCs are tags) and
+  Dependabot opens ZERO PRs if a `target-branch` doesn't exist — so RC is only a commented
+  template.** **GitHub's dependency graph could not see any Swift package** (`Package.resolved`
+  is git-ignored; and one file can't hold both flavours: `DIRECT=1` Sparkle vs `APP_STORE=1`
+  ffmpeg-kit), so Dependabot alerts could never fire; fixed by `swift-dependency-submission.yml`
+  + `scripts/swift-dependency-snapshot.sh` (resolves both flavours, posts to the Dependency
+  Submission API). Dependabot = per-branch entries (MeedyaDL style) + backport workflow for
+  security fixes, which GitHub only opens on `main` (iHymns style). Auto-merge: Swift minor/patch
+  only, needs `RELEASE_PAT`. **Nothing has run on GitHub yet; nothing is live until it reaches
+  `main`** (default-branch-only triggers). Repo-settings writes are blocked from cloud sessions →
+  owner steps are in the guide.
+- **BUNDLE IDs CHANGED, 24 Nov (owner):** Direct = `com.MeedyaSuite.MeedyaConverter`,
+  App Store/TestFlight = `com.MeedyaSuite.MeedyaConverter.Lite` (were `Ltd.MWBMpartners.…`);
+  app group likewise. Only the IDs themselves and names derived from them were changed.
+  **The Keychain service names and preference keys that merely start with the old name were
+  deliberately left alone: renaming them would make every saved API key, SMTP/licence/SFTP
+  password look unsaved.** New ID = new app to macOS (prefs reset, permissions re-asked,
+  Sparkle cannot update across it); the App Store side needs the owner in the Apple portal
+  (new App ID, app record, provisioning profile + secret). MeedyaDB's ID is NOT done (other
+  repo, W11). Full list in `.claude/HANDOFF.md` → "BUNDLE IDs CHANGED".
+- **QUEUE JUMP, 5 Oct (owner):** three tasks run before everything else — Q1 review the
+  instructions against three Anthropic posts (report only), Q2 a "does it look AI-made?"
+  polish audit adapted to the native app (this repo has no website), Q3 a line-by-line
+  DELETE/KEEP/REWRITE audit against Anthropic's live guidance (report only). Q1 and Q3
+  are one research pass. Details in `.claude/HANDOFF.md` → "JUMPED THE QUEUE".
 - **CI CANCELS ITSELF ON EVERY PUSH (W16).** `build.yml` has `cancel-in-progress: true`
   grouped by branch, so a follow-up push — even docs-only — kills the run in flight.
   On 2026-09-21 that cancelled runs 353, 355 and 358 (355's tests never finished).
@@ -347,3 +380,15 @@ subprocesses to keep the proprietary app code licence-clean.
   unwrapping) passes the build step and only fails at `swift test`. Reviews miss these;
   CI is the definitive compile gate (learned on #503 run 319→320). Unwrap `as?` with
   `guard/if let` before a `case` pattern match.
+- **#446** VideoUpload real YouTube/Vimeo upload — needs the user to register OAuth apps + supply credentials.
+- (others appended as they arise)
+
+## 🛡️ 30-DAY GITHUB SECURITY TRIAL — follow-up (2026-12-14)
+- Fixed 2 expression-injection patterns in `dev-build.yml` (dispatch inputs now passed via `env:`).
+- CodeQL `timeout-minutes` 120 → 60 (5 weekly runs hung to the cap Nov–Dec; healthy runs 16–27 min).
+- `.github/SECURITY.md` now points to GitHub's "Report a vulnerability" button (private reporting is on).
+- Cannot read code-scanning / secret-scanning alerts from here (token lacks scope / proxy block): owner to paste alerts from the Security tab. Trial not visible via API on Go2My.Link / NetPLAYERapp (private; CodeQL has no PHP support). Those repos are read-only for me (W11) unless owner authorises push access.
+- Cannot read code-scanning / secret-scanning alerts from here (token lacks scope / proxy block): owner to paste alerts from the Security tab. Trial not visible via API on Go2My.Link / NetPLAYERapp (private; CodeQL has no PHP support). Those repos are read-only for me (W11) unless owner authorises push access.
+
+## ✅ W17 added — one PR per target branch for dependency updates (2026-12-14)
+Repo rule in `.claude/standing_tasks.md`; `dependabot.yml` groups now `*-all` + `*-security` (patterns `*`). Auto-merge for Swift effectively off (grouped PRs may hold majors). **Owner/device-level:** paste this W17 text into Mac `~/.claude/CLAUDE.md` (cloud device file is lost on reset; I can't write it persistently).

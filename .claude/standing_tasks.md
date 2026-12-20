@@ -595,3 +595,19 @@ move to the next item.
   CI is watched to green (§15). Push to any **other** branch still needs explicit
   user instruction. This matches the 2026-09-17 user directive and the session
   task framing.
+
+### W17. One PR per target branch for dependency updates (added 2026-12-14)
+
+When using GitHub Security, Dependabot (or similar tools) to monitor, update and
+secure dependencies, configure them so that **all updates targeting a given
+branch arrive in a single PR** (one per ecosystem per branch; security updates
+included). This avoids/minimises PR merge race conditions between parallel
+dependency PRs.
+
+- Dependabot: use `groups:` with `patterns: ["*"]` and no `update-types`
+  filter (version updates), plus a second group with
+  `applies-to: security-updates`.
+- Consequence: a grouped PR may include a major bump, so it is never
+  auto-merged without review.
+- Applies to every project, current and future (also recorded in the
+  device-level `~/.claude/CLAUDE.md` wording in `.claude/HANDOFF.md`).

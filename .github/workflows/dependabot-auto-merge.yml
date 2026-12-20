@@ -1,0 +1,179 @@
+# =============================================================================
+# MeedyaConverter — Dependabot auto-merge
+# Copyright © 2026 MWBM Partners Ltd. All rights reserved.
+#
+# Adapted from MeedyaDL's dependabot-auto-merge.yml, with a STRICTER scope.
+#
+# WHAT IT DOES
+# ------------
+# Squash-merges a Dependabot pull request once EVERY check on it has passed —
+# but only when the update is low-risk:
+#
+#   merged automatically      Swift package (SPM) updates that are
+#                             * the grouped routine bump (minor + patch), or
+#                             * a single update whose version moves within the
+#                               same stable major (e.g. 2.6.1 -> 2.6.4).
+#   NEVER merged automatically
+#     * MAJOR bumps (1.x -> 2.x) and anything on a 0.x version, where a minor
+#       bump may break the API. These need a person.
+#     * GitHub Actions bumps. A compromised action runs with the repo's
+#       signing and notarisation secrets, and a 7-day cooldown only reduces
+#       that risk, so a person looks at every one. (SECURITY.md F-010 asks only
+#       that bumps arrive as reviewable PRs rather than silent re-tags; keeping
+#       a human in the loop for actions is a choice made here, on top of it.)
+#       To change that policy, edit the `ECOSYSTEM` check below.
+#
+# POLICY NOTE: auto-merging Swift minor/patch updates means no person reads
+# those diffs. They still arrive as PRs, wait out a 7-day cooldown, and merge
+# only when every check is green. To make Swift updates human-reviewed too,
+# delete the RELEASE_PAT secret or this file.
+#
+# BRANCHES: PRs against alpha, beta, release-candidate and main.
+#
+# WHY `workflow_run`
+# ------------------
+# The `alpha` and `beta` rulesets require NO status checks, so a naive
+# `gh pr merge --auto` would merge before CI even starts. This workflow waits
+# for CI, then confirms every check on the PR is green before merging. It
+# runs in the trusted base-repo context and never checks out or runs PR code
+# (it only calls the `gh` API), so the usual privileged-trigger risk does not
+# apply. The workflow file is read from the DEFAULT branch (`main`).
+#
+# NEEDS: a repo secret `RELEASE_PAT` (fine-grained personal access token,
+# Contents: write + Pull requests: write). A merge made with the built-in
+# GITHUB_TOKEN would not trigger the downstream workflows (pre-release builds
+# on alpha/beta, and the security backport). Without the secret this workflow
+# only prints a warning and the PR is left for a person to merge.
+# See docs/Security-Automation.md.
+# =============================================================================
+
+name: Dependabot auto-merge
+
+on:
+  workflow_run:
+    # Matches the `name:` in build.yml.
+    workflows: ["CI Build & Test"]
+    types: [completed]
+
+# Read-only by default; the merge itself uses RELEASE_PAT (least privilege).
+permissions:
+  contents: read
+  pull-requests: read
+  checks: read
+
+concurrency:
+  group: dependabot-automerge-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+jobs:
+  auto-merge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    # Only a successful CI run on a pull request is interesting here.
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success'
+    steps:
+      - name: Resolve the PR and decide eligibility
+        id: gate
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+
+          skip() {
+            echo "::notice::$1"
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+
+          PR_JSON=$(gh pr list --repo "$REPO" --head "$HEAD_BRANCH" --state open \
+            --json number,author,baseRefName,headRefName,url,title,headRefOid \
+            --jq '.[0] // empty')
+          [ -n "$PR_JSON" ] || skip "No open PR for head branch '$HEAD_BRANCH' — nothing to merge."
+
+          NUMBER=$(jq -r '.number'       <<<"$PR_JSON")
+          AUTHOR=$(jq -r '.author.login' <<<"$PR_JSON")
+          BASE=$(jq -r '.baseRefName'    <<<"$PR_JSON")
+          HEAD_REF=$(jq -r '.headRefName' <<<"$PR_JSON")
+          URL=$(jq -r '.url'             <<<"$PR_JSON")
+          TITLE=$(jq -r '.title'         <<<"$PR_JSON")
+          HEAD_OID=$(jq -r '.headRefOid' <<<"$PR_JSON")
+
+          # Author gate. `gh pr list --json` (GraphQL) names Dependabot
+          # "app/dependabot"; the REST API calls it "dependabot[bot]". Accept
+          # both. Neither can be taken by a person: user names cannot contain
+          # "[" or "/".
+          case "$AUTHOR" in
+            "dependabot[bot]"|"app/dependabot") : ;;
+            *) skip "PR #$NUMBER author is '$AUTHOR', not Dependabot — skipping." ;;
+          esac
+
+          # Branch gate.
+          case "$BASE" in
+            alpha|beta|release-candidate|main) : ;;
+            *) skip "PR #$NUMBER targets '$BASE' — not auto-merged; leaving for review." ;;
+          esac
+
+          # Ecosystem gate: Swift packages only. Dependabot names its branches
+          # dependabot/<ecosystem>/..., e.g. dependabot/swift/... or
+          # dependabot/github_actions/...
+          ECOSYSTEM=$(cut -d/ -f2 <<<"$HEAD_REF")
+          [ "$ECOSYSTEM" = "swift" ] || skip "PR #$NUMBER is a '$ECOSYSTEM' update — only Swift package updates are auto-merged (see header)."
+
+          # Risk gate: never a major bump, never a 0.x version.
+          if [[ "$HEAD_REF" == *swift-minor-patch* ]]; then
+            echo "Grouped minor/patch update — eligible."
+          else
+            # Single-package PR: the title reads "... from 2.6.1 to 2.6.4".
+            if [[ "$TITLE" =~ from\ ([0-9]+)(\.[0-9A-Za-z.+-]*)?\ to\ ([0-9]+)(\.[0-9A-Za-z.+-]*)? ]]; then
+              FROM_MAJOR="${BASH_REMATCH[1]}"
+              TO_MAJOR="${BASH_REMATCH[3]}"
+            else
+              skip "PR #$NUMBER title has no readable 'from X to Y' versions — leaving for review."
+            fi
+            [ "$FROM_MAJOR" = "$TO_MAJOR" ] || skip "PR #$NUMBER is a MAJOR bump ($FROM_MAJOR -> $TO_MAJOR) — needs a person."
+            [ "$FROM_MAJOR" != "0" ]        || skip "PR #$NUMBER is on a 0.x version, where a minor bump can break the API — needs a person."
+          fi
+
+          # Race guard: the PR head must still be the commit CI ran on. If
+          # Dependabot rebased after CI finished, a newer CI run will
+          # re-trigger this workflow for the new SHA.
+          [ "$HEAD_OID" = "$HEAD_SHA" ] || skip "PR #$NUMBER head ($HEAD_OID) moved past the CI commit ($HEAD_SHA) — waiting for the newer run."
+
+          echo "::notice::PR #$NUMBER ($TITLE) -> $BASE is eligible; verifying every check before merging."
+          {
+            echo "proceed=true"
+            echo "pr_url=$URL"
+            echo "pr_number=$NUMBER"
+            echo "base=$BASE"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Wait for every check to pass, then squash-merge
+        if: steps.gate.outputs.proceed == 'true'
+        env:
+          # RELEASE_PAT performs the merge so that downstream workflows fire
+          # exactly as if a person had clicked Merge (see header).
+          GH_TOKEN: ${{ secrets.RELEASE_PAT }}
+          PR_URL: ${{ steps.gate.outputs.pr_url }}
+          PR_NUMBER: ${{ steps.gate.outputs.pr_number }}
+          BASE: ${{ steps.gate.outputs.base }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${GH_TOKEN:-}" ]; then
+            echo "::warning::RELEASE_PAT is not set — cannot auto-merge PR #$PR_NUMBER. Merge it by hand, or add the secret (docs/Security-Automation.md)."
+            exit 0
+          fi
+
+          # Block until every check run on the PR reaches a final state;
+          # --fail-fast stops (non-zero) the moment one fails, so a red
+          # check (CodeQL, Dependency Review, ...) prevents the merge.
+          echo "Waiting for all checks on PR #$PR_NUMBER ..."
+          gh pr checks "$PR_URL" --watch --fail-fast --interval 30
+
+          echo "All checks passed — squash-merging PR #$PR_NUMBER into $BASE."
+          gh pr merge "$PR_URL" --squash --delete-branch

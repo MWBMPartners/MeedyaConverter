@@ -828,6 +828,145 @@ then the changes land as NEW commits on top, before commit 6.
   reviewed). The fixes then need a Fable re-review (the loop runs until a round is
   clean).
 
+### 🔁 FOLLOW-UP: "do the same as NetPLAYERapp & Go2My.Link" — owner request, 14 Dec
+
+Read (read-only, W11) the `.github/` of both private repos. **They are PRIVATE, so GitHub's scanners are NOT free
+there**: Go2My.Link's API shows secret scanning, push protection and code security all DISABLED (only Dependabot
+security updates on). Their "free checks" are their own tools in CI (PHPStan, PHPCS, `php -l`, markdownlint,
+JSON-schema, actionlint) plus a four-tier Dependabot. **MeedyaConverter is PUBLIC**, so it already gets the scanners
+free; the premise ("same, because private") does not apply, and what they have was already here or built on 14 Dec.
+
+**Lessons taken from them and applied:**
+1. **Backport trigger → `push` to `main`** (not `pull_request_target`): Go2My.Link found GitHub can block that trigger
+   by policy (run dies before any job starts); MeedyaDL found a PR merged by Dependabot gets a read-only token on it.
+   Added "skip if backport branch exists" (safe re-run). Lookup logic tested locally on 6 cases.
+2. **Every `uses:` pinned to a full commit SHA with a `# version` comment** (26 references, 11 workflows; both
+   siblings do this; closes the open part of SECURITY.md F-010 — ledger updated). SHAs resolved from GitHub with
+   `git ls-remote`, annotated tags dereferenced to the commit. Found: `dependency-review-action@v5` was a BRANCH
+   (moving) — now the exact `v5.0.1`.
+**Not copied:** PHP/markdown/JSON-schema linters (no PHP here; SwiftLint + actionlint already run).
+
+**Unverified claim to keep an eye on:** Go2My.Link says Dependabot "simply skips" a `target-branch` that does not
+exist. It has a `release-candidate` branch now, so that could not be tested. MeedyaConverter keeps RC as a commented
+template out of caution (SECURITY.md records the opposite fear).
+**For the owner (outside this repo):** Go2My.Link and NetPLAYERapp have no secret scanning (private, no paid plan);
+a free Gitleaks CI step would cover that. Not changed — sibling repos are read-only from here.
+
+### 🔐 SECURITY + DEPENDENCY AUTOMATION — owner request, 14 Dec
+
+Owner asked for automated dependency updates + CodeQL + any free GitHub security
+features, covering **alpha, beta and release-candidate**, "like iHymns / MeedyaDL".
+Full guide with the owner's manual steps: **`docs/Security-Automation.md`**.
+
+**Found first (this shaped the work):** the repo is PUBLIC (all features free); Dependabot
+security updates, secret scanning, push protection and validity checks were ALREADY ON; code-scanning
+"default setup" is off (correct — our own `codeql.yml` is the advanced setup); 0 open alerts;
+`dependabot.yml` was already live on `main` (4 earlier action-bump PRs). **There is NO
+`release-candidate` branch** (RCs are tags `v0.1.0-rc.N`) — and Dependabot opens ZERO PRs if
+pointed at a branch that doesn't exist (earlier incident), so it is only in a commented template.
+**GitHub's dependency graph could not see ANY Swift package** (only Actions): `Package.resolved`
+is git-ignored, so Dependabot security alerts for Sparkle / ffmpeg-kit / swift-argument-parser
+could never fire. A single committed `Package.resolved` would not fix it either — Package.swift
+picks packages by flavour (`DIRECT=1` Sparkle, `APP_STORE=1` ffmpeg-kit).
+
+**Done (files):** `dependabot.yml` (actions + swift × alpha/beta/main, grouped minor/patch,
+7-day cooldown, majors NOT grouped); `codeql.yml` (+`actions` language; push/PR on all four
+branches; **weekly scan of every existing branch** via a `plan` job); `dependency-review.yml`,
+`security-check.yml`, `build.yml` (+release-candidate); NEW `dependabot-security-backport.yml`
+(from iHymns; label-based, handles merge commits), `dependabot-auto-merge.yml` (from MeedyaDL,
+STRICTER), `scorecard.yml` (OpenSSF), `swift-dependency-submission.yml` +
+`scripts/swift-dependency-snapshot.sh`; four labels created (`dependencies`, `ci`, `swift`,
+`backport`).
+
+**Owner decision flagged:** auto-merge covers Swift minor/patch only (never majors, 0.x or Actions),
+but SECURITY.md F-010 only asks for "reviewable PRs", so this means nobody reads those diffs.
+No `RELEASE_PAT` secret = no auto-merge. Owner can keep or refuse.
+
+**Verification — be honest about it:** all workflows pass local `actionlint` and the pin-hygiene
+script; Dependabot config parsed (6 unique entries); the auto-merge gate logic and the snapshot
+script were exercised on sample data (3 Package.resolved layouts, ssh URLs, branch pins, bad input).
+**NOT RUN:** none of the workflows has run on GitHub yet. Dependabot config, `schedule`,
+`workflow_run` and `pull_request_target` read the DEFAULT branch, so nothing is live until these
+files reach `main`. The CodeQL matrix change and the dependency-submission workflow are the
+likeliest to need a fix on first run — WATCH THEM (CodeQL only runs on pushes to
+main/beta/alpha, not wip). Repo-settings writes are blocked from cloud sessions, so the owner
+must do: private vulnerability reporting (currently OFF), "Allow Actions to create PRs",
+`RELEASE_PAT`, a ruleset for alpha/beta (only `main` requires CI today), optional non-provider
+secret patterns.
+
+**Not covered (stated in the guide):** bundled/called binaries (FFmpeg, cdrdao, MakeMKV, potrace,
+VTracer), the branch-pinned MeedyaSuite-core, Xcode / runner image.
+
+### 🆔 BUNDLE IDs CHANGED — owner request, 24 Nov
+
+| Build | Old | New |
+| --- | --- | --- |
+| Direct (also the Windows/Linux shared ID) | `Ltd.MWBMpartners.MeedyaConverter` | **`com.MeedyaSuite.MeedyaConverter`** |
+| App Store + TestFlight | `Ltd.MWBMpartners.MeedyaConverter.Lite` | **`com.MeedyaSuite.MeedyaConverter.Lite`** |
+| App Group (not yet in any entitlements file) | `group.Ltd.MWBMpartners.MeedyaConverter` | `group.com.MeedyaSuite.MeedyaConverter` |
+| MeedyaDB | — | `com.MeedyaSuite.MeedyaDB` — **NOT DONE**, see below |
+
+**Changed (the IDs themselves, and names derived from them):** `AppInfo.swift`,
+`Info.plist` (CFBundleIdentifier + the URL-type name), `Makefile`, the two CI workflows
+that rewrite the ID for App Store builds (`dev-build.yml`, `testflight.yml`), the widget's
+app-group string, and the docs that quote them (DEV_NOTES, CLI-Reference, the API spec,
+the three `docs/distribution/` pages, `project_brief.md`). The CLI's `settings` command
+needs no code change: it already reads `AppInfo.Application.directBundleId`, so it follows
+the new ID. `AppUpdateChecker` only tests for the `.Lite` suffix, which still works.
+
+**Deliberately NOT changed — these are stored on people's machines or registered
+elsewhere, and renaming them silently loses data.** They merely *start with* the old
+name; nothing requires them to match the bundle ID:
+- **Keychain service names** holding saved secrets: `Ltd.MWBMpartners.MeedyaConverter.APIKeys`,
+  `.smtp`, `.license`, and `com.mwbm.MeedyaConverter.sftp`. Renaming one would make every
+  saved API key / SMTP password / licence key / SFTP password look like it was never saved.
+- **Preference keys** (`…cachedEntitlementLevel`, `…entitlementCacheExpiry`,
+  `com.mwbm.meedyaconverter.selectedLanguage`) and the settings-export allow-list and tests
+  that pin them.
+- StoreKit product IDs (`…plus`, `…pro.monthly/annual`) — registered in App Store Connect.
+- `iCloud.com.mwbm.MeedyaConverter`, the `com.mwbm.meedyaconverter://` OAuth scheme, Handoff,
+  Finder quick-action, notification and dispatch-queue names — internal strings; some may be
+  baked into things installed on disk.
+- History files (HANDOFF, PROJECT.md, SECURITY.md, prompt_history, plans) keep the old name
+  because they describe what was true at the time.
+
+**⚠️ What the owner needs to know (this is bigger than a rename):**
+1. **A new bundle ID is a new app to macOS.** An existing install loses its saved
+   preferences (they live in a file named after the ID), and permissions it was granted
+   (e.g. Full Disk Access) must be granted again. Keychain items still exist but may prompt once.
+2. **Existing Direct installs cannot auto-update across the change** — Sparkle updates only
+   within the same bundle ID. They need one manual download.
+3. **App Store side needs the owner (Apple portal), none of which I can do:** register the new
+   App ID `com.MeedyaSuite.MeedyaConverter.Lite`, create (or re-point) the App Store Connect app
+   record, regenerate the provisioning profile and update the `APP_STORE_PROVISIONING_PROFILE`
+   secret (`docs/distribution/apple-secrets-setup.md` §220-234). Until then the TestFlight
+   workflow will fail at signing. A Developer ID build for the Direct ID needs no new App ID.
+4. **Not run:** nothing here was built or tested locally (no Swift toolchain in cloud
+   sessions); CI is the gate.
+
+**Open question for the owner — migrate the stored names too?** Recommended only if there are
+real users with saved credentials: add a one-time copy from the old Keychain/preference names
+to new ones, *then* rename. If it is just the owner's own Mac, renaming outright is simpler.
+
+**MeedyaDB (`com.MeedyaSuite.MeedyaDB`) — not done.** It is a separate repository
+(`MWBMPartners/meedyadb`, a PHP web service) that is not checked out in this session, and
+W11 says sibling repos are read-only from a MeedyaConverter session. It is also unclear where
+a "bundle ID" would live in a web service (a future app? an OAuth client? a config key?).
+Needs: that repo attached for editing, and the file or setting the owner means.
+
+### ⏫ JUMPED THE QUEUE — owner request, 5 Oct (run these BEFORE the table below)
+
+The owner asked for three new tasks to run as soon as possible, ahead of where the
+work had got to (#505 revision, #508 review fixes, Codex round 2 — all Mac-side and
+unaffected). Tasks Q1 and Q3 overlap almost entirely, so they are done as **one
+research pass with two reports** (W7: bundled, and said so).
+
+| # | Task | Status | Notes |
+|---|------|--------|-------|
+| Q1 | **Review the instructions** (standing rules, device `CLAUDE.md` / `AGENTS.md`, agents, saved prompts) against three Anthropic posts. Find: lines that push the model to "think more"; rules that hand out work one step at a time or never say what done looks like; rules that stop for confirmation without needing to. Quote, impact, smallest change. **Safety / permission / destructive-action approval rules listed separately for the owner to decide.** Propose a rule: every long run ends with **Blocked on me / Changed / Found**. | In progress (cloud, 5 Oct) | **Report only: change nothing until the owner has seen it.** The owner's message had a cut-off line, "Also find…", whose rest is missing: ask. |
+| Q2 | **"Does it look AI-made?" polish audit, and fix what is found.** Asked as a website check (preview domain, page titles, social previews, 404 page, sitemap, script bundle size…). **This repo has no website**: the only web page is the local API viewer `docs/api/swagger-ui/index.html`, never deployed. So it is adapted to the native app: empty, loading and error states; accessibility labels; leftover debug output; files that shouldn't ship; window sizes; consistency; and **controls that look like they work but don't** (the house recurring defect). Owner also wants it as a standing rule for this repo **and** every project, checked regularly and automatically. | Queued after Q1 | Visual checks need a Mac with the app running: NOT RUN in a cloud session. |
+| Q3 | **Audit the instructions line by line against Anthropic's live guidance** (prompting best-practices page + the page for the model in use). One verdict per line: DELETE / KEEP / REWRITE. Every DELETE quotes Anthropic's own sentence; no quote = KEEP. Flag verify-twice rules, "only flag big issues", "don't overthink", role padding and stale examples. **Never touch a truth rule.** List the five missing instructions with paste-ready wording. Honest counts; unchecked items marked NOT RUN. | Bundled with Q1 | **Report only.** The owner said "my instructions are below" but none followed; the repo and device files are used instead. |
+
 ### ▶ Newest position — 25 Sept 14:55 (read before anything else in this block)
 
 | # | Task | Issue | Status | Notes |
@@ -4561,3 +4700,12 @@ media for E2E (rc soak), G-015 SHA-pin timing, gate-ledger #419–#427, release 
 
 - **#446** VideoUpload real YouTube/Vimeo upload — needs the user to register OAuth apps + supply credentials.
 - (others appended as they arise)
+
+## 🛡️ 30-DAY GITHUB SECURITY TRIAL — follow-up (2026-12-14)
+- Fixed 2 expression-injection patterns in `dev-build.yml` (dispatch inputs now passed via `env:`).
+- CodeQL `timeout-minutes` 120 → 60 (5 weekly runs hung to the cap Nov–Dec; healthy runs 16–27 min).
+- `.github/SECURITY.md` now points to GitHub's "Report a vulnerability" button (private reporting is on).
+- Cannot read code-scanning / secret-scanning alerts from here (token lacks scope / proxy block): owner to paste alerts from the Security tab. Trial not visible via API on Go2My.Link / NetPLAYERapp (private; CodeQL has no PHP support). Those repos are read-only for me (W11) unless owner authorises push access.
+
+## ✅ W17 added — one PR per target branch for dependency updates (2026-12-14)
+Repo rule in `.claude/standing_tasks.md`; `dependabot.yml` groups now `*-all` + `*-security` (patterns `*`). Auto-merge for Swift effectively off (grouped PRs may hold majors). **Owner/device-level:** paste this W17 text into Mac `~/.claude/CLAUDE.md` (cloud device file is lost on reset; I can't write it persistently).
