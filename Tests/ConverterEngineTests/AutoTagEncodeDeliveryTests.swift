@@ -31,10 +31,25 @@
 // A FIXTURE TRAP (found while building #508 commit 4). The film search is
 // seeded from the file's `title` tag in preference to its name. A title tag
 // that does not match the film ("My own title") scores 0 for the title, so
-// the best possible score is 0.5 + 0 + 0.15 = 0.65 — below the 0.7
-// threshold — and nothing would ever be tagged. The fixtures therefore use
-// a MATCHING title tag ("Inception"), and prove "the file's own tags are
-// never replaced" with a different tag TMDB would also write: `genre`.
+// the best possible score of THAT search is 0.5 + 0 + 0.15 = 0.65, below
+// the 0.7 threshold. Since the Fable review of #508 (finding 5) such a
+// search is followed by one more, by the file name, which can then match
+// (`test_aJunkTitleTag_isSearchedAgainByTheFileName_…` pins that). The
+// fixtures still use a MATCHING title tag ("Inception") so the FIRST search
+// matches and exactly one search and one details request are made, which
+// several tests count. They prove "the file's own tags are never replaced"
+// with a different tag TMDB would also write: `genre`.
+//
+// THE PAUSE TESTS (Fable review of #508, finding 1) prove a pause pressed
+// during the lookup holds FFmpeg back until Resume. Proving that something
+// does NOT happen needs a wait. Each test first waits until the lookup has
+// finished (its `.lookup` event, read live by `AutoTagDeliveryEventRecorder`),
+// so the engine is past the lookup and would launch FFmpeg within
+// milliseconds if the pause were ignored. It then checks, for one full
+// second, that the fake `ffmpeg` has not been launched. That is the one
+// timing assumption in this file: a machine too loaded to start a shell
+// script within a second could let a broken pause slip through unnoticed.
+// It could not make a working pause fail.
 //
 // A "baseline" below is the argument list the SAME job produces on an engine
 // with no auto-tag settings source at all — i.e. exactly what every encode
@@ -78,6 +93,9 @@ private final class AutoTagDeliveryStubHTTPClient: MetadataHTTPClient, @unchecke
         /// Never answer: suspend until the calling task is cancelled, then
         /// throw `URLError(.cancelled)` exactly as URLSession does.
         case hang
+        /// Answer like `.respond`, but only once `gate` has been opened. A
+        /// cancellation while waiting throws `URLError(.cancelled)`.
+        case respondAfterGate(AutoTagDeliveryGate, status: Int, body: Data)
     }
 
     private let lock = NSLock()
@@ -125,6 +143,23 @@ private final class AutoTagDeliveryStubHTTPClient: MetadataHTTPClient, @unchecke
             }
             // `wait()` only ever ends by throwing.
             throw URLError(.unknown)
+        case .respondAfterGate(let gate, let status, let body):
+            do {
+                while !gate.opened {
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+            } catch {
+                lock.withLock { cancelled += 1 }
+                throw URLError(.cancelled)
+            }
+            let response = HTTPURLResponse(
+                url: request.url ?? URL(fileURLWithPath: "/"),
+                statusCode: status,
+                httpVersion: nil,
+                headerFields: nil
+            )
+            guard let response else { throw URLError(.badServerResponse) }
+            return (body, response)
         }
     }
 }
@@ -398,9 +433,18 @@ private struct AutoTagFakeToolchain: Sendable {
 
 /// A settings source reading a private, per-test `UserDefaults` suite, so no
 /// test ever touches the developer's real defaults or another test's.
+///
+/// The suite is stored inside this test's own temporary folder
+/// (`AutoTagTestDefaults`, after the Fable review of #508, finding 8), so
+/// nothing is left in `~/Library/Preferences`. This used to be a plainly
+/// named suite whose `~/Library/Preferences/<name>.plist` was deleted
+/// straight after `removePersistentDomain`. That was found (locally) to leave
+/// a roughly 42-byte file per test otherwise, and deleting it straight away
+/// can lose a race with macOS's settings service, which may write an emptied
+/// copy again a second or two later (see `AutoTagTestDefaults`'s header).
 private final class AutoTagDeliverySettings {
-    let suiteName = "AutoTagEncodeDeliveryTests.\(UUID().uuidString)"
-    let defaults: UserDefaults
+    private let isolated: AutoTagTestDefaults
+    var defaults: UserDefaults { isolated.defaults }
     let source: AutoTagSettingsSource
 
     init(
@@ -410,14 +454,11 @@ private final class AutoTagDeliverySettings {
         writeNFO: Bool = false,
         deadline: Duration = .seconds(60)
     ) throws {
-        guard let defaults = UserDefaults(suiteName: suiteName) else {
-            throw AutoTagDeliveryGaveUp(what: "could not open a UserDefaults suite")
-        }
-        self.defaults = defaults
-        defaults.set(enabled, forKey: AutoTagSettingsStore.Keys.enabled)
-        defaults.set(writeNFO, forKey: AutoTagSettingsStore.Keys.writeNFO)
+        isolated = try AutoTagTestDefaults(label: "Delivery")
+        isolated.defaults.set(enabled, forKey: AutoTagSettingsStore.Keys.enabled)
+        isolated.defaults.set(writeNFO, forKey: AutoTagSettingsStore.Keys.writeNFO)
         source = AutoTagSettingsSource(
-            suiteName: suiteName,
+            suiteName: isolated.suiteName,
             tmdbKeyProvider: { key },
             httpClient: client,
             musicBrainzThrottle: MusicBrainzRequestThrottle(minimumInterval: .zero),
@@ -429,23 +470,77 @@ private final class AutoTagDeliverySettings {
         defaults.set(enabled, forKey: AutoTagSettingsStore.Keys.enabled)
     }
 
-    /// Removes this test's isolated defaults suite, both from memory
-    /// (`removePersistentDomain`) and its on-disk plist.
-    ///
-    /// `removePersistentDomain` alone is NOT enough: it clears the suite's
-    /// in-memory values, but `UserDefaults` still leaves a roughly 42-byte
-    /// plist behind at `~/Library/Preferences/<suiteName>.plist` on disk —
-    /// confirmed by running this file's tests locally and finding one such
-    /// file per run in that folder afterwards. Left alone, every test run
-    /// (local or CI) accumulates one more of these, forever, in a folder
-    /// this project does not own. Deleting the file is best-effort: a
-    /// missing file (nothing was ever flushed to disk for this suite) is not
-    /// an error worth failing a test over.
+    /// Removes this test's isolated suite and the temporary folder holding
+    /// its file.
     func remove() {
-        defaults.removePersistentDomain(forName: suiteName)
-        let plist = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Preferences/\(suiteName).plist")
-        try? FileManager.default.removeItem(at: plist)
+        isolated.remove()
+    }
+}
+
+// MARK: - AutoTagDeliveryGate
+
+/// A switch the test flips to let a held request answer (the pause tests
+/// hold the lookup's search until the pause has been pressed). The held
+/// request checks it every 10 ms with `Task.sleep`, so a cancellation ends
+/// the wait at once, and there is no continuation that could be resumed
+/// twice or never.
+private final class AutoTagDeliveryGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var isOpen = false
+
+    func open() {
+        lock.withLock { isOpen = true }
+    }
+
+    var opened: Bool {
+        lock.withLock { isOpen }
+    }
+}
+
+// MARK: - AutoTagDeliveryEventRecorder
+
+/// Reads an engine's `autoTagEvents` WHILE the test runs. The pause tests
+/// need to know the lookup has finished, and so the engine is past the
+/// lookup and about to launch FFmpeg, before they check that FFmpeg stays
+/// unlaunched. `withEngine` cannot say that: it reads the stream only after
+/// the engine is released.
+///
+/// An `AsyncStream` has ONE reader, so a test using this must not also read
+/// the stream some other way. `stop()` cancels the reading task, which ends
+/// its `for await` loop. Events are only ever touched under `lock`.
+private final class AutoTagDeliveryEventRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [AutoTagJobEvent] = []
+    private var task: Task<Void, Never>?
+
+    init(_ stream: AsyncStream<AutoTagJobEvent>) {
+        let task = Task { [weak self] in
+            for await event in stream {
+                self?.append(event)
+            }
+        }
+        lock.withLock { self.task = task }
+    }
+
+    private func append(_ event: AutoTagJobEvent) {
+        lock.withLock { recorded.append(event) }
+    }
+
+    var events: [AutoTagJobEvent] {
+        lock.withLock { recorded }
+    }
+
+    /// The first `.lookup` report recorded, once the lookup has finished.
+    var lookupReport: AutoTagLookupReport? {
+        for event in events {
+            if case .lookup(let report) = event.kind { return report }
+        }
+        return nil
+    }
+
+    func stop() {
+        let task: Task<Void, Never>? = lock.withLock { self.task }
+        task?.cancel()
     }
 }
 
@@ -634,6 +729,45 @@ final class AutoTagEncodeDeliveryTests: XCTestCase {
                 throw AutoTagDeliveryGaveUp(what: what)
             }
             try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    /// Checks `condition` every 20 ms for `duration`, failing the moment it
+    /// is false. Used only to prove something does NOT happen (see the
+    /// header's "THE PAUSE TESTS").
+    private static func assertStaysTrue(
+        _ what: String,
+        for duration: Duration,
+        _ condition: () -> Bool,
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) async throws {
+        let started = ContinuousClock.now
+        while started.duration(to: .now) < duration {
+            guard condition() else {
+                XCTFail("stopped being true: \(what)", file: file, line: line)
+                throw AutoTagDeliveryGaveUp(what: what)
+            }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+    }
+
+    /// Like `inceptionRoute`, but the search answers only once `gate` is
+    /// opened, so a test can press Pause while the lookup is in flight.
+    private static func gatedInceptionRoute(
+        _ gate: AutoTagDeliveryGate
+    ) -> @Sendable (URLRequest) -> AutoTagDeliveryStubHTTPClient.Reply {
+        let search = inceptionSearch
+        let details = inceptionDetails
+        return { request in
+            let path = request.url?.path ?? ""
+            if path.hasSuffix("/search/movie") {
+                return .respondAfterGate(gate, status: 200, body: search)
+            }
+            if path.hasSuffix("/movie/\(autoTagDeliveryInceptionID)") {
+                return .respond(status: 200, body: details)
+            }
+            return .respond(status: 404, body: Data())
         }
     }
 
@@ -995,6 +1129,214 @@ final class AutoTagEncodeDeliveryTests: XCTestCase {
         XCTAssertEqual(toolchain.ffmpegLaunchCount, 0, "FFmpeg was never launched")
     }
 
+    // MARK: - Pause (Fable review of #508, finding 1)
+    //
+    // Before this fix a pause pressed during the lookup reached nothing: the
+    // job has no FFmpeg process to freeze yet, so FFmpeg then started at
+    // full speed while the app showed the job as Paused. See the header's
+    // "THE PAUSE TESTS" for how "FFmpeg was not launched" is proved.
+
+    /// Runs the shared shape of the pause tests: start an encode whose
+    /// lookup is held, call `pause` while the lookup is in flight, let the
+    /// lookup finish, prove FFmpeg stays unlaunched for a second, then call
+    /// `resume` and return the arguments FFmpeg was finally launched with.
+    private static func encodePausedDuringTheLookup(
+        pause: @escaping (EncodingEngine, EncodingJobConfig) -> Void,
+        resume: @escaping (EncodingEngine, EncodingJobConfig) -> Void
+    ) async throws -> (arguments: [String], lookup: AutoTagLookupReport?) {
+        let toolchain = try AutoTagFakeToolchain()
+        defer { toolchain.remove() }
+        let gate = AutoTagDeliveryGate()
+        let client = AutoTagDeliveryStubHTTPClient(route: gatedInceptionRoute(gate))
+        let settings = try AutoTagDeliverySettings(
+            client: client, key: autoTagDeliveryTestKey, enabled: true, deadline: .seconds(120)
+        )
+        defer { settings.remove() }
+        let job = toolchain.job()
+        let engine = try toolchain.makeEngine(settings: settings.source)
+        // If anything below fails, this ends a job still waiting on the
+        // pause, so no task is left polling after the test.
+        defer { engine.stopEncoding() }
+        let recorder = AutoTagDeliveryEventRecorder(engine.autoTagEvents)
+        defer { recorder.stop() }
+
+        let encoding = Task { try await engine.encode(job: job) }
+        try await waitUntil("the lookup's search to arrive") { client.requestCount > 0 }
+        pause(engine, job)
+        gate.open()
+
+        // The lookup is only a network request, so it carries on and
+        // finishes while the job is paused (the engine's doc comment says
+        // so). What must wait is FFmpeg.
+        try await waitUntil("the lookup to finish while paused") { recorder.lookupReport != nil }
+        try await assertStaysTrue("FFmpeg is not launched while the job is paused", for: .seconds(1)) {
+            toolchain.ffmpegLaunchCount == 0
+        }
+
+        resume(engine, job)
+        try await encoding.value
+        XCTAssertEqual(toolchain.ffmpegLaunchCount, 1, "FFmpeg ran once, after the resume")
+        return (try toolchain.takeRecordedArguments(), recorder.lookupReport)
+    }
+
+    func test_pauseForThisJob_duringTheLookup_holdsFFmpegUntilResume_thenTheEncodeCompletes() async throws {
+        let (arguments, lookup) = try await Self.encodePausedDuringTheLookup(
+            pause: { engine, job in engine.pauseEncoding(jobID: job.id) },
+            resume: { engine, job in engine.resumeEncoding(jobID: job.id) }
+        )
+
+        XCTAssertEqual(lookup?.outcome, .applied, "the lookup finished during the pause")
+        XCTAssertEqual(
+            Set(Self.fileLevelMetadata(in: arguments)), Self.inceptionAdditions,
+            "the looked-up tags still reach FFmpeg after the resume"
+        )
+    }
+
+    func test_pauseEverything_duringTheLookup_holdsFFmpegUntilResumeEverything() async throws {
+        // The queue-wide pair is what the app's Pause and Resume buttons
+        // call (`AppViewModel.pauseCurrentJob` / `resumeCurrentJob`).
+        let (arguments, lookup) = try await Self.encodePausedDuringTheLookup(
+            pause: { engine, _ in engine.pauseEncoding() },
+            resume: { engine, _ in engine.resumeEncoding() }
+        )
+
+        XCTAssertEqual(lookup?.outcome, .applied)
+        XCTAssertEqual(Set(Self.fileLevelMetadata(in: arguments)), Self.inceptionAdditions)
+    }
+
+    func test_stopWhilePaused_throwsCancellationPromptly_andFFmpegNeverStarts() async throws {
+        let toolchain = try AutoTagFakeToolchain()
+        defer { toolchain.remove() }
+        let gate = AutoTagDeliveryGate()
+        let client = AutoTagDeliveryStubHTTPClient(route: Self.gatedInceptionRoute(gate))
+        let settings = try AutoTagDeliverySettings(
+            client: client, key: autoTagDeliveryTestKey, enabled: true, deadline: .seconds(120)
+        )
+        defer { settings.remove() }
+        let job = toolchain.job()
+        let engine = try toolchain.makeEngine(settings: settings.source)
+        let recorder = AutoTagDeliveryEventRecorder(engine.autoTagEvents)
+        defer { recorder.stop() }
+
+        let encoding = Task { try await engine.encode(job: job) }
+        try await Self.waitUntil("the lookup's search to arrive") { client.requestCount > 0 }
+        engine.pauseEncoding()
+        gate.open()
+        try await Self.waitUntil("the lookup to finish while paused") { recorder.lookupReport != nil }
+
+        // Stop wins over a pause: no Resume is ever pressed.
+        let stopPressed = ContinuousClock.now
+        engine.stopEncoding(jobID: job.id)
+        do {
+            try await encoding.value
+            XCTFail("a stop while paused must throw, not encode")
+        } catch is CancellationError {
+            // Expected.
+        } catch {
+            XCTFail("expected CancellationError, got \(error)")
+        }
+        XCTAssertLessThan(stopPressed.duration(to: .now), .seconds(2), "stop is noticed within a poll")
+        XCTAssertEqual(toolchain.ffmpegLaunchCount, 0, "FFmpeg was never launched")
+
+        // The pause belonged to THAT run: the same job run again on the same
+        // engine must not be held by a leftover pause.
+        let rerun = try await Self.encodeAndRecord(engine, job, toolchain)
+        XCTAssertEqual(Set(Self.fileLevelMetadata(in: rerun)), Self.inceptionAdditions)
+        XCTAssertEqual(toolchain.ffmpegLaunchCount, 1)
+    }
+
+    func test_aPauseBeforeThisJobStarted_orForAnotherJob_leavesThisJobAlone() async throws {
+        let toolchain = try AutoTagFakeToolchain()
+        defer { toolchain.remove() }
+        let gate = AutoTagDeliveryGate()
+        let client = AutoTagDeliveryStubHTTPClient(route: Self.gatedInceptionRoute(gate))
+        let settings = try AutoTagDeliverySettings(
+            client: client, key: autoTagDeliveryTestKey, enabled: true, deadline: .seconds(120)
+        )
+        defer { settings.remove() }
+        let job = toolchain.job()
+        let engine = try toolchain.makeEngine(settings: settings.source)
+        defer { engine.stopEncoding() }
+
+        // Not in flight yet: nothing is remembered, exactly as for Stop.
+        engine.pauseEncoding(jobID: job.id)
+        let encoding = Task { try await Self.encodeAndRecord(engine, job, toolchain) }
+        try await Self.waitUntil("the lookup's search to arrive") { client.requestCount > 0 }
+        engine.pauseEncoding(jobID: UUID())
+        gate.open()
+
+        // No Resume is pressed: this job must finish on its own.
+        try await Self.waitUntil("FFmpeg to launch with no resume") { toolchain.ffmpegLaunchCount > 0 }
+        let arguments = try await encoding.value
+        XCTAssertEqual(Set(Self.fileLevelMetadata(in: arguments)), Self.inceptionAdditions)
+    }
+
+    func test_aPauseDuringTheProbe_isHonoured_evenWithNoSettingsSource() async throws {
+        // The pause is an engine rule, not an auto-tag one: an engine with
+        // no settings source holds FFmpeg back the same way.
+        let toolchain = try AutoTagFakeToolchain()
+        defer { toolchain.remove() }
+        let job = toolchain.job()
+        try toolchain.holdProbe()
+        let engine = try toolchain.makeEngine(settings: nil)
+        defer { engine.stopEncoding() }
+
+        let encoding = Task { try await engine.encode(job: job) }
+        try await Self.waitUntil("the probe to start") { toolchain.probeHasStarted }
+        engine.pauseEncoding()
+        toolchain.releaseProbe()
+
+        try await Self.assertStaysTrue("FFmpeg is not launched while the job is paused", for: .seconds(1)) {
+            toolchain.ffmpegLaunchCount == 0
+        }
+        engine.resumeEncoding()
+        try await encoding.value
+        XCTAssertEqual(toolchain.ffmpegLaunchCount, 1)
+    }
+
+    // MARK: - A junk title tag (Fable review of #508, finding 5)
+
+    func test_aJunkTitleTag_isSearchedAgainByTheFileName_andFFmpegGetsTheFilmsTags() async throws {
+        let toolchain = try AutoTagFakeToolchain()
+        defer { toolchain.remove() }
+        // A ripper's label in the title tag; the file is named
+        // "Inception (2010).mkv". TMDB finds nothing for the label.
+        try toolchain.writeProbe(minutes: 148, tags: ["title": "Title 1", "genre": "Mine"])
+        let search = Self.inceptionSearch
+        let details = Self.inceptionDetails
+        let route: @Sendable (URLRequest) -> AutoTagDeliveryStubHTTPClient.Reply = { request in
+            let path = request.url?.path ?? ""
+            if path.hasSuffix("/search/movie") {
+                let items = URLComponents(url: request.url ?? URL(fileURLWithPath: "/"), resolvingAgainstBaseURL: false)?.queryItems ?? []
+                let asked = items.first { $0.name == "query" }?.value
+                return .respond(
+                    status: 200,
+                    body: asked == "Inception" ? search : Data(#"{"page":1,"results":[]}"#.utf8)
+                )
+            }
+            return .respond(status: 200, body: details)
+        }
+        let client = AutoTagDeliveryStubHTTPClient(route: route)
+        let settings = try AutoTagDeliverySettings(client: client, key: autoTagDeliveryTestKey, enabled: true)
+        defer { settings.remove() }
+        let job = toolchain.job()
+
+        let (tagged, events) = try await Self.withEngine(toolchain, settings: settings.source) { engine in
+            try await Self.encodeAndRecord(engine, job, toolchain)
+        }
+
+        XCTAssertEqual(Set(Self.fileLevelMetadata(in: tagged)), Self.inceptionAdditions)
+        XCTAssertFalse(tagged.contains { $0.hasPrefix("title=") }, "the file's own title tag is kept, junk or not")
+        Self.assertLookedUp(events, on: .tmdb, outcome: .applied, for: job)
+        guard case .lookup(let report) = events.last?.kind else {
+            return XCTFail("expected a .lookup event last")
+        }
+        XCTAssertEqual(
+            report.searchSeed,
+            .fileNameAfterTitleTag(titleTagQuery: MetadataSearchQuery(mediaType: .movie, title: "Title 1", year: 2010))
+        )
+    }
+
     // MARK: - The key
 
     func test_theKeyAppearsInNoArgumentAndNoEvent() async throws {
@@ -1132,9 +1474,9 @@ final class AutoTagEncodeDeliveryTests: XCTestCase {
     }
 
     func test_writeNFO_on_music_writesNoSidecar() async throws {
-        // "Artist - Title" so the shared filename parser gives an artist —
-        // MusicBrainz refuses a lookup with none, exactly as
-        // `AutoTagRunnerTests` pins at the unit level.
+        // "Artist - Title" (a spaced hyphen) so the runner's own file-name
+        // split gives an artist — the runner refuses a music lookup with
+        // none, exactly as `AutoTagRunnerTests` pins at the unit level.
         let toolchain = try AutoTagFakeToolchain(inputName: "Queen - Bohemian Rhapsody.mp3")
         defer { toolchain.remove() }
         try toolchain.writeMusicProbe(seconds: 354)

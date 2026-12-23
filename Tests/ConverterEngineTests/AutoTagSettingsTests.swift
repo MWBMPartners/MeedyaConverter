@@ -10,12 +10,15 @@
 // the fields `AutoTagSettingsStore.config(in:)` fixes regardless of what is
 // stored, and that `AutoTagSettingsSource` re-reads its `UserDefaults` suite
 // on every call rather than caching anything from `init`. Uses an isolated
-// per-test UserDefaults suite (matching `MakeMKVAccessTests`'s convention) —
+// per-test UserDefaults suite stored inside the test's own temporary folder
+// (`AutoTagTestDefaults`), so nothing is left in `~/Library/Preferences` —
 // no real UserDefaults, no network. Public API only.
 //
-// Nothing under test is called by the engine yet — see `AutoTagSettings
-// .swift`'s header. These tests exercise the settings/readiness layer on its
-// own, ahead of the runner (#508 commit 4) and the engine wiring (commit 6).
+// These tests exercise the settings/readiness layer ON ITS OWN. The engine
+// DOES call it: `EncodingEngine.encode` has called `currentRequest()` once
+// per job since #508 commit 6, and the app's engine is given a source since
+// commit 8. That wiring is proven elsewhere (`AutoTagEncodeDeliveryTests`
+// for the engine, `AutoTagAppWiringTests` for the app), not here.
 // ============================================================================
 
 import Foundation
@@ -24,22 +27,21 @@ import ConverterEngine
 
 final class AutoTagSettingsTests: XCTestCase {
 
-    private var defaults: UserDefaults!
-    private var suiteName: String!
+    private var isolated: AutoTagTestDefaults!
+    private var defaults: UserDefaults { isolated.defaults }
+    private var suiteName: String { isolated.suiteName }
 
-    override func setUp() {
-        super.setUp()
+    override func setUpWithError() throws {
+        try super.setUpWithError()
         // A UNIQUE suite per test instance: CI runs `swift test --parallel`, so a
         // shared suite name would let one test's setUp wipe another's values
-        // mid-run. A fresh UUID suite is empty and isolated, no clearing needed.
-        suiteName = "AutoTagSettingsTests.\(UUID().uuidString)"
-        defaults = UserDefaults(suiteName: suiteName)
+        // mid-run. A fresh suite is empty and isolated, no clearing needed.
+        isolated = try AutoTagTestDefaults(label: "Settings")
     }
 
     override func tearDown() {
-        defaults.removePersistentDomain(forName: suiteName)
-        defaults = nil
-        suiteName = nil
+        isolated?.remove()
+        isolated = nil
         super.tearDown()
     }
 

@@ -90,3 +90,28 @@ created later (no stacked PRs).
 - `.claude/standing_tasks.md` — full rules.
 - `.claude/project_brief.md` — durable overview.
 - `PROJECT_STATUS.md`, `Project_Plan.md`, `README.md` — public project state.
+
+
+## Swift package and native Apple editing policy — 22 October 2026
+
+This applies to Swift package work and to any present or future hybrid Swift
+Package Manager (SPM) + Xcode targets; it does not require adding an Xcode project.
+
+- Use VS Code as the primary editor, with the official Swift extension and
+  SourceKit-LSP for SPM package code. On the owner's Mac, use Xcode 27.1 and
+  official Xcode tooling for Apple builds, debugging, signing and distribution.
+  Check toolchain compatibility first; preserve CI's existing toolchain pins
+  and any owner-approval gates for selecting Xcode or accepting its licence.
+  This records a workflow preference, not a verified installation or build.
+- Package code intelligence (completion, navigation and diagnostics) and native
+  app/extension target code intelligence are separate contexts. Verify each
+  with representative files; success in one does not prove the other works.
+- Avoid a root `buildServer.json` wherever it could shadow SPM discovery. Enable
+  Build Server Protocol (BSP) only after targeted proof that the required native
+  target works and package discovery remains intact, with its workspace isolated
+  from the SPM workspace. Record scope and rollback before enabling it.
+- For new hybrid designs, consider package/native target ownership, shared code,
+  workspace roots and IDE/BSP discovery boundaries at the outset. Explain the
+  tradeoffs and test a small example; no mandatory folder layout follows.
+  Preserve existing architecture, CI and build conventions. Do not reorganise
+  repositories or change working build or backup configuration for editor setup.

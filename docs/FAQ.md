@@ -225,7 +225,10 @@ Only for:
   or AppleScript is looked up on its way through the encoder — no click
   needed. A video's title (and year, if known) goes to `api.themoviedb.org`
   using the same TMDB key as above; a music file's title and artist go to
-  `musicbrainz.org`. With no TMDB key saved, films are skipped (the Activity Log says so) and
+  `musicbrainz.org`. These come from the file's own tags, or from its file
+  name where it has none. If a video's title tag finds no sure match, the
+  title in its file name is searched as well, within the same time limit.
+  With no TMDB key saved, films are skipped (the Activity Log says so) and
   nothing is sent for them — the switch still works for music. Encoding
   pipelines and the `meedya-convert` command-line tool never do this,
   whatever the switch says, because they build their own encoder without a

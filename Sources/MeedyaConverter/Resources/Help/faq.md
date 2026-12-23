@@ -98,7 +98,10 @@ sending your files:
   converted from the queue, a watch folder, a scheduled job, or AppleScript
   is looked up the same way, without you clicking anything: a video's title
   (and year, if known) to TMDB, a music file's title and artist to
-  MusicBrainz. With no TMDB key saved, nothing is sent for a film. This
+  MusicBrainz. These come from the file's own tags, or from its file name
+  where it has none; if a video's title tag finds no sure match, the title
+  in its file name is searched as well, within the same time limit. With no
+  TMDB key saved, nothing is sent for a film. This
   never adds more than about 30 seconds to a conversion, and a slow or
   failed lookup never makes the conversion fail — it just runs without the
   extra tags, and the Activity Log says why.

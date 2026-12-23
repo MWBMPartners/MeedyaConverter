@@ -180,6 +180,23 @@ public enum AutoTagOutcome: Sendable, Equatable {
     case failed(reason: String)
 }
 
+// MARK: - AutoTagSearchSeed
+
+/// Where the text of a FILM search came from (added after the Fable review
+/// of #508, finding 5). Carried on `AutoTagLookupReport.searchSeed` so the
+/// Activity Log can say what was searched for, and why.
+public enum AutoTagSearchSeed: Sendable, Equatable {
+    /// The `title` tag: the job's own, or else the source file's.
+    case titleTag
+    /// The file name, because there was no `title` tag.
+    case fileName
+    /// The file name, searched SECOND: the search by the `title` tag
+    /// (`titleTagQuery`) found no confident, unambiguous match, so the file
+    /// name was tried once more within the same time limit. The report is
+    /// the outcome of this second search.
+    case fileNameAfterTitleTag(titleTagQuery: MetadataSearchQuery)
+}
+
 // MARK: - AutoTagLookupReport
 
 /// Everything the encode (and the Activity Log) needs to know about one
@@ -215,18 +232,40 @@ public struct AutoTagLookupReport: Sendable {
     /// putting a recording into a property named for a film.
     public let identifiedFilm: MetadataResult?
 
+    /// What the film search behind this report was seeded from. `nil` when
+    /// no film search produced this report: a skip (nothing was searched),
+    /// any music lookup (there is no second search for music), and a lookup
+    /// cut off by the time limit. See `AutoTagSearchSeed`.
+    public let searchSeed: AutoTagSearchSeed?
+
     public init(
         outcome: AutoTagOutcome,
         provider: MetadataSource?,
         tagsToAdd: [MediaTag] = [],
         keptExisting: [MediaTag] = [],
-        identifiedFilm: MetadataResult? = nil
+        identifiedFilm: MetadataResult? = nil,
+        searchSeed: AutoTagSearchSeed? = nil
     ) {
         self.outcome = outcome
         self.provider = provider
         self.tagsToAdd = tagsToAdd
         self.keptExisting = keptExisting
         self.identifiedFilm = identifiedFilm
+        self.searchSeed = searchSeed
+    }
+
+    /// This report with `searchSeed` set. A `.skipped` report is returned
+    /// unchanged, because a skip searched for nothing.
+    func withSearchSeed(_ seed: AutoTagSearchSeed) -> AutoTagLookupReport {
+        if case .skipped = outcome { return self }
+        return AutoTagLookupReport(
+            outcome: outcome,
+            provider: provider,
+            tagsToAdd: tagsToAdd,
+            keptExisting: keptExisting,
+            identifiedFilm: identifiedFilm,
+            searchSeed: seed
+        )
     }
 
     /// `tagsToAdd` as the `[String: String]` shape `EncodingJobConfig
@@ -431,7 +470,7 @@ public enum AutoTagRunner {
             guard hasRunningTime else {
                 return .skip(reason: Reasons.noRunningTime)
             }
-            let query = TMDBTagMapping.seedQuery(tags: seedTags, filename: file.fileName)
+            let query = filmQuery(seedTags: seedTags, fileName: file.fileName)
             guard !query.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 return .skip(reason: Reasons.noSearchTitle)
             }
@@ -448,54 +487,181 @@ public enum AutoTagRunner {
         return .skip(reason: Reasons.nothingToIdentify)
     }
 
-    /// Builds the music search query: `MusicBrainzTagMapping.seedQuery`'s own
-    /// tag- and (hyphen-only) filename-based artist, topped up — only when
-    /// that found none — by a LOCAL "Artist - Title" / "Artist – Title" (en
-    /// dash) split read straight from the file name.
-    ///
-    /// Deliberately NOT done by teaching `FilenameParser.parseMusic` itself
-    /// to recognise an en dash: that shared parser also feeds the FILM path
-    /// (`TMDBTagMapping.seedQuery`, for any file whose name carries no year),
-    /// and an en dash is common in film titles too ("Kill Bill – Volume 1").
-    /// Widening it there would risk turning a yearless film name into a
-    /// false music match. This function only ever runs once a file has
-    /// ALREADY been probed as music (`plan(for:)`'s `hasAudio` branch), so
-    /// that risk does not apply here — the film-or-music decision was made
-    /// from the actual audio/video streams, not from the name.
-    static func musicQuery(seedTags: [MediaTag], fileName: String) -> MetadataSearchQuery {
-        var query = MusicBrainzTagMapping.seedQuery(tags: seedTags, filename: fileName)
+    // MARK: Building the search (pure)
+    //
+    // WHY THE RUNNER BUILDS ITS OWN QUERIES (Fable review of #508, finding
+    // 4). The shared `FilenameParser.parse` (`MetadataLookup.swift`) splits
+    // a name with no year on EVERY hyphen, `-`, and keeps the first part as
+    // the artist and the LAST part as the title. That is tolerable when a
+    // person reviews the result in the tag editor, but this runner searches
+    // unattended:
+    //   * "Kill Bill - Volume 1.mkv" was searched on TMDB as "Volume 1", and
+    //     a same-length film actually called "Volume 1" would have scored
+    //     0.85 and been applied;
+    //   * "Jay-Z - 99 Problems.flac" was sent to MusicBrainz with the artist
+    //     "Jay".
+    // The shared parser is NOT changed here: the tag editor's "Look Up…"
+    // uses it too, and fixing it is issue #514. Instead the runner still
+    // uses `TMDBTagMapping.seedQuery` / `MusicBrainzTagMapping.seedQuery` for
+    // everything that comes from TAGS (so tag reading stays in one place),
+    // and replaces only the parts that came from the FILE NAME:
+    //   * film title from the file name: the parser's title when it did not
+    //     split on a hyphen (so "Title (Year)" still works), otherwise the
+    //     WHOLE cleaned name (`fileNameTitle`);
+    //   * music artist from the file name: ONLY a split on a SPACED dash
+    //     (`musicArtistTitleFromFileName`), never the parser's guess;
+    //   * music title from the file name: the last part of a spaced-dash
+    //     split, or else `fileNameTitle` (`musicTitleFromFileName`).
 
-        // The shared `FilenameParser.parseMusic` splits on ANY hyphen and takes
-        // the first part as the artist, so "01 - Song Title.mp3" gives the
-        // artist "01", a track number. That would satisfy this runner's "an
-        // artist is required" safety gate with no real artist at all. So a
-        // digits-only artist that came from the FILE NAME is treated as
-        // missing, and the stricter local fallback below decides instead.
-        // An `artist` TAG is always trusted, even if it is digits only: "311"
-        // is a real band. Fixing the shared parser itself is a separate issue,
-        // because it also serves the tag editor's lookup and the film path.
-        if let artist = query.artist,
-           isAllASCIIDigits(artist.trimmingCharacters(in: .whitespaces)),
-           MusicBrainzTagMapping.value(forKey: "artist", in: seedTags) == nil {
-            query.artist = nil
-        }
-
-        guard query.artist == nil, let hint = musicArtistTitleFromFileName(fileName) else {
-            return query
-        }
-        query.artist = hint.artist
-        // Only replace the title with the file-name guess if nothing more
-        // specific (a `title` tag) already set it — `seedQuery` prefers a
-        // tag's title over the file name, and that must not be undone here.
-        if MusicBrainzTagMapping.value(forKey: "title", in: seedTags) == nil {
-            query.title = hint.title
+    /// Builds the film search query: the `title` tag (job's, else the
+    /// file's) and a `date` tag's year when there are any, exactly as
+    /// `TMDBTagMapping.seedQuery` reads them; otherwise the title from the
+    /// file name, taken by this runner's own rule (`fileNameTitle`), never
+    /// the shared parser's "last part after a hyphen".
+    static func filmQuery(seedTags: [MediaTag], fileName: String) -> MetadataSearchQuery {
+        var query = TMDBTagMapping.seedQuery(tags: seedTags, filename: fileName)
+        if !hasTitleTag(seedTags) {
+            query.title = fileNameTitle(fileName)
         }
         return query
     }
 
-    /// A last-resort split of a file name shaped like "Artist - Title" or
-    /// "Artist – Title" (en dash), used only once a file is already known to
-    /// be music.
+    /// The film query as if the file had no `title` tag: the second search
+    /// `runFilmLookup` may make when the search by the `title` tag finds no
+    /// confident, unambiguous match (Fable review of #508, finding 5). The
+    /// year still comes from a `date` tag first, then the file name, by the
+    /// same rule as `filmQuery`, so the two searches differ only in where
+    /// the title came from.
+    static func filmQueryFromFileName(seedTags: [MediaTag], fileName: String) -> MetadataSearchQuery {
+        let withoutTitle = seedTags.filter { $0.key.caseInsensitiveCompare("title") != .orderedSame }
+        return filmQuery(seedTags: withoutTitle, fileName: fileName)
+    }
+
+    /// The second, file-name search for `file`, or `nil` when there must
+    /// not be one: the first search was not seeded from a `title` tag (it
+    /// already used the file name), the file name gives no title, or it
+    /// would search for the same thing again (same title, ignoring case and
+    /// spacing, and the same year).
+    static func fileNameFallbackQuery(
+        for file: MediaFile,
+        jobTags: [String: String],
+        primary: MetadataSearchQuery
+    ) -> MetadataSearchQuery? {
+        let tags = seedTags(file: file, jobTags: jobTags)
+        guard hasTitleTag(tags) else { return nil }
+        let fromName = filmQueryFromFileName(seedTags: tags, fileName: file.fileName)
+        guard !isBlank(fromName.title) else { return nil }
+        let sameTitle = normalisedForComparison(fromName.title) == normalisedForComparison(primary.title)
+        guard !(sameTitle && fromName.year == primary.year) else { return nil }
+        return fromName
+    }
+
+    /// Whether the seed tags carry a non-blank `title`, read exactly the way
+    /// `TMDBTagMapping.seedQuery` reads it (the first key spelled "title" in
+    /// any case), so "the title came from a tag" here and there always agree.
+    static func hasTitleTag(_ seedTags: [MediaTag]) -> Bool {
+        guard let value = TMDBTagMapping.value(forKey: "title", in: seedTags) else { return false }
+        return !isBlank(value)
+    }
+
+    /// A title taken from a file name, for an unattended search.
+    ///
+    /// Uses the shared parser's title whenever it did NOT get it by
+    /// splitting on a hyphen: "Inception (2010)" → "Inception", "The.Matrix"
+    /// → "The Matrix". When it did split on a hyphen (the parser then calls
+    /// the name `.music`, which is the only branch that splits on one), the
+    /// whole name is used instead, with dots and underscores turned into
+    /// spaces and runs of spaces closed up: "Kill Bill - Volume 1" stays
+    /// "Kill Bill - Volume 1", and "Spider-Man" stays "Spider-Man".
+    ///
+    /// What it cannot do: tell a subtitle from junk. "Some Film - Director's
+    /// Cut" is searched as that whole phrase, which TMDB may not find. That
+    /// gives no tags, which is the safe way to fail; the old rule searched
+    /// for "Director's Cut" alone, which could have matched a different
+    /// film.
+    static func fileNameTitle(_ fileName: String) -> String {
+        let parsed = FilenameParser.parse(filename: fileName)
+        guard parsed.mediaType == .music else { return parsed.title }
+        let name = (fileName as NSString).deletingPathExtension
+            .replacingOccurrences(of: ".", with: " ")
+            .replacingOccurrences(of: "_", with: " ")
+        return name.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    /// Lower-cased with runs of spaces closed up, so "The  Matrix" and "the
+    /// matrix" count as the same search. TMDB's search ignores case, so
+    /// searching both would only repeat the same request.
+    static func normalisedForComparison(_ title: String) -> String {
+        title.lowercased().split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    /// Builds the music search query.
+    ///
+    /// From TAGS, via `MusicBrainzTagMapping.seedQuery`: the title, the
+    /// artist (`artist`, else `album_artist`) and the album. A tag is always
+    /// trusted, even one made only of digits: "311" is a real band, whether
+    /// the file carries it as `artist` or as `album_artist` (Fable review of
+    /// #508, finding 6: the old rule threw a digits-only `album_artist` tag
+    /// away as if it were a track number from the file name).
+    ///
+    /// From the FILE NAME, only for whatever no tag supplied:
+    ///   * the artist ONLY from a split on a SPACED dash
+    ///     (`musicArtistTitleFromFileName`), so "Jay-Z - 99 Problems.flac"
+    ///     gives "Jay-Z", and "01 - Song Title.flac" gives no artist at all
+    ///     (a track number is never an artist). The shared parser's own
+    ///     artist guess is never used (see "Building the search" above);
+    ///   * the title from `musicTitleFromFileName`.
+    ///
+    /// An en dash (" – ") is accepted as well as a hyphen. That is safe here
+    /// and would not be in the shared parser, because this function only
+    /// runs once a file has ALREADY been probed as music (`plan(for:)`'s
+    /// `hasAudio` branch). The film-or-music decision was made from the
+    /// actual streams, not from the name, so a film title such as "Kill Bill
+    /// – Volume 1" never reaches here.
+    static func musicQuery(seedTags: [MediaTag], fileName: String) -> MetadataSearchQuery {
+        var query = MusicBrainzTagMapping.seedQuery(tags: seedTags, filename: fileName)
+
+        let hasArtistTag = MusicBrainzTagMapping.value(forKey: "artist", in: seedTags) != nil
+            || MusicBrainzTagMapping.value(forKey: "album_artist", in: seedTags) != nil
+        if !hasArtistTag, query.artist == nil { // PLANTED FAULT 4: the parser's guess wins
+            query.artist = musicArtistTitleFromFileName(fileName)?.artist
+        }
+        if MusicBrainzTagMapping.value(forKey: "title", in: seedTags) == nil {
+            query.title = musicTitleFromFileName(fileName)
+        }
+        return query
+    }
+
+    /// A music title taken from a file name: the last part of a split on a
+    /// SPACED dash (en dash first, then hyphen), so "Queen - Bohemian
+    /// Rhapsody" and "01 - Queen - Bohemian Rhapsody" both give "Bohemian
+    /// Rhapsody", and "01 - Song Title" gives "Song Title". A name with no
+    /// spaced dash falls back to `fileNameTitle`, so "Twenty-One" stays
+    /// whole rather than becoming "One".
+    ///
+    /// What it cannot do: tell a trailing "- Live" or "- Remastered" from
+    /// the title. "Queen - Bohemian Rhapsody - Live" gives "Live", so the
+    /// search is for the wrong title. A result is still written only if
+    /// MusicBrainz's own score for it (the search is sent the artist too)
+    /// clears the threshold with its length within max(5 s, 3%) of the
+    /// file's, and it passes the tie rule. So the usual outcome is no tags
+    /// rather than wrong ones.
+    static func musicTitleFromFileName(_ fileName: String) -> String {
+        let name = (fileName as NSString).deletingPathExtension
+        for separator in [" – ", " - "] {
+            let parts = name.components(separatedBy: separator)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+            if parts.count >= 2, let last = parts.last {
+                return last
+            }
+        }
+        return fileNameTitle(fileName)
+    }
+
+    /// The artist and title from a file name shaped like "Artist - Title" or
+    /// "Artist – Title" (en dash): the ONLY way this runner takes an artist
+    /// from a file name. Used only once a file is already known to be music.
     ///
     /// Splits ONLY on a SPACED dash (" – " or " - "), the conventional
     /// artist/title separator, so a hyphen INSIDE a name ("Sub-Title",
@@ -705,9 +871,13 @@ public enum AutoTagRunner {
     /// The film half of `run`: choose TMDB or skip, then race the lookup
     /// against the deadline and Stop. Split out of `run` only so the two
     /// media kinds' near-identical "choose a provider, then race" shape
-    /// reads as two short functions rather than one long `switch`; nothing
-    /// about the race, the deadline wording or the key redaction changed
-    /// from #508 commit 4.
+    /// reads as two short functions rather than one long `switch`. The one
+    /// change since #508 commit 4: what runs inside the race may be TWO
+    /// searches, the second by the file name
+    /// (`lookUpFilmWithFileNameFallback`, after the Fable review of #508,
+    /// finding 5). The deadline, the stop poll, the deadline wording and the
+    /// key redaction are unchanged, and the one deadline covers both
+    /// searches.
     static func runFilmLookup(
         query: MetadataSearchQuery,
         request: AutoTagRequest,
@@ -733,13 +903,20 @@ public enum AutoTagRunner {
         onLookingUp(.tmdb)
 
         let config = request.config
+        let primarySeed: AutoTagSearchSeed =
+            hasTitleTag(seedTags(file: source, jobTags: jobTags)) ? .titleTag : .fileName
+        let fallback = fileNameFallbackQuery(for: source, jobTags: jobTags, primary: query)
+        // BOTH searches run inside ONE race, so the single deadline bounds
+        // the pair: a second search never gets a fresh 30 seconds of its own.
         let winner = try await race(
             deadline: request.deadline,
             pollInterval: stopPollInterval,
             shouldStop: shouldStop
         ) {
-            try await lookUpFilm(
-                query: query,
+            try await lookUpFilmWithFileNameFallback(
+                primary: query,
+                primarySeed: primarySeed,
+                fallback: fallback,
                 service: service,
                 file: source,
                 jobTags: jobTags,
@@ -895,6 +1072,75 @@ public enum AutoTagRunner {
     }
 
     // MARK: The film lookup
+
+    /// The film search, plus at most one more by the file name (Fable review
+    /// of #508, finding 5).
+    ///
+    /// Why a second search: rippers very often write a disc or track label
+    /// into the `title` tag ("Title 1", "B1_t00", "INCEPTION_DISC1") while
+    /// the file itself is named "Inception (2010).mkv". The search prefers
+    /// the tag, so it went out as "Title 1" and found nothing. And even when
+    /// TMDB did return the right film, a title tag that does not match
+    /// scores 0 for the title, which caps the score at 0.65, under the 0.7
+    /// needed. So the most common rip shape was never tagged.
+    ///
+    /// The rules:
+    ///   * The second search runs only when `fallback` is non-nil: the
+    ///     first search was seeded from a `title` tag, and the file name
+    ///     gives a DIFFERENT query (`fileNameFallbackQuery`).
+    ///   * It runs only when the first search's answer was no match, below
+    ///     the threshold, or a tie (`shouldTryFileName(after:)`). Those are
+    ///     answers TMDB actually gave. A failure (no network, a rejected
+    ///     key, rate-limited, a server error) is NOT retried: the same
+    ///     service would very likely fail the same way, and a rate limit
+    ///     should not be pressed harder.
+    ///   * Each search is judged ON ITS OWN by the same `judge`: threshold,
+    ///     then the tie rule. Nothing from the first search is carried into
+    ///     the second, so a candidate one search rejected can never be
+    ///     applied because of the other.
+    ///   * The report returned is the second search's, marked
+    ///     `.fileNameAfterTitleTag`, so the Activity Log says both were
+    ///     tried.
+    ///   * The caller runs this inside its single `race`, so one deadline
+    ///     bounds both searches together.
+    ///
+    /// Music has no equivalent second search. A ripped CD's "Track 01" title
+    /// tag has the same problem; that is left as a follow-up rather than
+    /// guessed at here.
+    static func lookUpFilmWithFileNameFallback(
+        primary: MetadataSearchQuery,
+        primarySeed: AutoTagSearchSeed,
+        fallback: MetadataSearchQuery?,
+        service: TMDBLookupService,
+        file: MediaFile,
+        jobTags: [String: String],
+        config: AutoTagConfig
+    ) async throws -> AutoTagLookupReport {
+        let first = try await lookUpFilm(
+            query: primary, service: service, file: file, jobTags: jobTags, config: config
+        ).withSearchSeed(primarySeed)
+        guard let fallback, shouldTryFileName(after: first.outcome) else {
+            return first
+        }
+        try Task.checkCancellation()
+        return try await lookUpFilm(
+            query: fallback, service: service, file: file, jobTags: jobTags, config: config
+        ).withSearchSeed(.fileNameAfterTitleTag(titleTagQuery: primary))
+    }
+
+    /// Whether a first film search's outcome allows the file-name search:
+    /// only an answer TMDB gave that was not a confident, unambiguous match.
+    /// Written as an exhaustive `switch` with no `default:`, so a new
+    /// outcome forces a deliberate decision here rather than slipping
+    /// through.
+    static func shouldTryFileName(after outcome: AutoTagOutcome) -> Bool {
+        switch outcome {
+        case .noMatch, .belowThreshold, .ambiguous:
+            return true
+        case .applied, .matchedNothingToAdd, .skipped, .failed:
+            return false
+        }
+    }
 
     /// Search, fetch running times, score, and judge. Throws ONLY
     /// `CancellationError`, and only when THIS task was cancelled; every

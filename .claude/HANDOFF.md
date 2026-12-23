@@ -2,6 +2,14 @@
 
 # MeedyaConverter — Session Handoff / Continuity Doc
 
+## 23 November 2026 — MacRemuxHelper adoption planning
+
+Local branch `wip/alpha-consolidation` at `5d2223c`. The adoption goals and acceptance checks are in `Project_Plan.md` and [MeedyaConverter #551](https://github.com/MWBMPartners/MeedyaConverter/issues/551). Next is review of the planning diff and the shared fixture contract. Existing application work is still in flight.
+
+## 20 November 2026 planning update
+
+The local documentation update is on `wip/alpha-consolidation` at `5d2223c`. The goals and next steps are in `Project_Plan.md` and [plan #551](https://github.com/MWBMPartners/MeedyaConverter/issues/551), with audio in #553. This is planning work. Existing implementation work stays on its current branch. Next session starts with review of the documentation diff, then the fixture and implementation sequence in the plan. Push and PR decisions wait for the owner.
+
 **Purpose:** crash-safe resume point. If a session ends unexpectedly, read this
 first to pick up exactly where we left off. Updated after each completed task.
 

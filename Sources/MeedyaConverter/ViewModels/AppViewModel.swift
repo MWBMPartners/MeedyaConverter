@@ -582,7 +582,17 @@ final class AppViewModel {
 
     // MARK: - Initialiser
 
-    init() {
+    /// - Parameter tmdbKeyProvider: Where the auto-tag lookup reads the saved
+    ///   TMDB key from, once per job (see the `AutoTagSettingsSource` comment
+    ///   below). The default is the real one, the login Keychain via
+    ///   `APIKeyManager`, and every app call site uses it. The parameter
+    ///   exists only so `AutoTagAppWiringTests` can pass a fake key instead,
+    ///   and never reach into the real login Keychain from a test process
+    ///   (Fable review of #508, finding 9: a Keychain permission prompt for
+    ///   the test runner could stall a run with nobody there to answer it).
+    init(
+        tmdbKeyProvider: @escaping @Sendable () -> String? = { APIKeyManager().key(for: .tmdb)?.apiKey }
+    ) {
         // Custom FFmpeg/FFprobe binary paths (#475 —
         // `SettingsView.PathSettingsTab`'s "FFmpeg Path"/"FFprobe Path"
         // fields were persisted but never read). `EncodingEngine` already
@@ -607,8 +617,10 @@ final class AppViewModel {
         // calls this on every job, so a key added, changed or removed in
         // Settings mid-queue takes effect starting with the very next job,
         // with nothing here ever holding a copy of the raw secret itself.
+        // The closure is `tmdbKeyProvider` above: the real Keychain read
+        // unless a test passed a fake.
         let autoTagSettings = AutoTagSettingsSource(
-            tmdbKeyProvider: { APIKeyManager().key(for: .tmdb)?.apiKey }
+            tmdbKeyProvider: tmdbKeyProvider
         )
         let engine = EncodingEngine(
             ffmpegPath: (customFFmpegPath?.isEmpty == false) ? customFFmpegPath : nil,
@@ -2199,10 +2211,16 @@ final class AppViewModel {
             // calls in the generic branch below run, and `analytics
             // .encodeFailed` is not tracked. It also does not repeat
             // `cancelCurrentJob()`'s own queue-wide "Encoding cancelled"
-            // log line or resume-checkpoint save (the job had made no
+            // log line or resume-checkpoint save (the job had usually made no
             // progress yet — probing/looking-up happens before the first
             // FFmpeg progress tick — so there is nothing meaningful to
-            // checkpoint); it logs its own per-job line instead, the same
+            // checkpoint). The one exception, since the Fable review of #508
+            // (finding 1): a Stop pressed while the job was PAUSED between
+            // two FFmpeg passes (before pass 2 of a two-pass encode, say)
+            // also lands here, after some progress. The only thing in the
+            // app that stops an engine job, `cancelCurrentJob()`, has already
+            // saved a checkpoint for it by then. This branch logs its own
+            // per-job line instead, the same
             // way the success and failure branches each log their own line
             // alongside whatever the queue-level caller already logged.
             //
@@ -2460,6 +2478,16 @@ final class AppViewModel {
     /// `.paused`. With the default concurrency of 1 this is identical to
     /// the previous single-job behaviour, which is why `JobQueueView` and
     /// `TouchBarProvider` still call it unchanged.
+    ///
+    /// Marking a job `.paused` is honest even when it has no FFmpeg process
+    /// yet (being probed, or being looked up for auto-tagging). Since the
+    /// Fable review of #508 (finding 1), `engine.pauseEncoding()` remembers
+    /// the pause for such a job, and the engine does not launch FFmpeg for
+    /// it until `resumeCurrentJob()` or a Stop. Before that fix the status
+    /// said Paused while FFmpeg started at full speed. The one thing that
+    /// carries on during a pause is an auto-tag lookup already in flight
+    /// (only a network request): it may finish, and log its line, while the
+    /// job shows Paused.
     func pauseCurrentJob() {
         engine.pauseEncoding()
         for jobState in activeJobStates where jobState.status == .encoding {
@@ -2468,7 +2496,9 @@ final class AppViewModel {
         appendLog(.info, "Encoding paused")
     }
 
-    /// Resume every paused job. Queue-wide, mirroring `pauseCurrentJob()`.
+    /// Resume every paused job. Queue-wide, mirroring `pauseCurrentJob()`:
+    /// a frozen FFmpeg process continues, and a job that was held before
+    /// its FFmpeg pass now starts it.
     func resumeCurrentJob() {
         engine.resumeEncoding()
         for jobState in activeJobStates where jobState.status == .paused {

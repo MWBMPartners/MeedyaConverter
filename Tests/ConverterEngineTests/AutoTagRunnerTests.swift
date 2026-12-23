@@ -32,6 +32,17 @@
 //     uses a key at all, so there is nothing to leak on that path.)
 //   * ZERO REQUESTS where nothing should be sent: off, no key, TV, a music
 //     file with no artist, no running time.
+//   * THE HYPHEN TRAP (Fable review of #508, finding 4). The shared
+//     `FilenameParser` splits a yearless name on every hyphen, so "Kill Bill
+//     - Volume 1.mkv" was searched as "Volume 1" and "Jay-Z - 99
+//     Problems.flac" was sent with the artist "Jay". The runner now builds
+//     those parts of the search itself.
+//   * THE JUNK TITLE TAG (finding 5). A ripper's "Title 1" in the `title`
+//     tag used to be the ONLY thing searched, so "Inception (2010).mkv" was
+//     never tagged. One more search, by the file name, now follows a search
+//     by the tag that finds no sure match, inside the same time limit.
+//   * THE DIGITS-ONLY BAND (finding 6). "311" in an `album_artist` tag is a
+//     real artist, not a track number.
 //
 // HOW THE TIMING TESTS AVOID FLAKING UNDER `swift test --parallel`. None of
 // them races two wall-clock sleeps against each other. The stub's `.hang`
@@ -45,6 +56,16 @@
 //     request itself, so there is no "wait until it has started" guesswork.
 // The wall-clock bounds asserted afterwards are generous (10 s) and only
 // prove the in-flight request was really abandoned, not waited out.
+//
+// ONE EXCEPTION, on purpose: `test_fallback_bothSearchesShareOneDeadline`
+// must show that the second, file-name search does NOT get a fresh time
+// limit of its own, and the only observable difference is elapsed time. The
+// first search takes 1.5 s and the limit is 2.5 s, so one shared limit ends
+// the lookup at about 2.5 s, while a fresh limit for the second search could
+// not end it before 4 s. The test allows up to 3.6 s. A heavily loaded
+// machine is far more likely to make it pass without proving anything (if
+// the first search alone overruns the limit) than to fail it wrongly, which
+// would take more than a second of extra scheduling delay.
 // ============================================================================
 
 import Foundation
@@ -76,6 +97,9 @@ private final class AutoTagRunnerStubHTTPClient: MetadataHTTPClient, @unchecked 
         /// Never answer: suspend until the calling task is cancelled, then
         /// throw `URLError(.cancelled)` exactly as URLSession does.
         case hang
+        /// Answer like `.respond`, but only after `delay`. A cancellation
+        /// during the wait throws `URLError(.cancelled)`, as URLSession does.
+        case respondAfter(delay: Duration, status: Int, body: Data)
     }
 
     private let lock = NSLock()
@@ -124,8 +148,34 @@ private final class AutoTagRunnerStubHTTPClient: MetadataHTTPClient, @unchecked 
             }
             // `wait()` only ever ends by throwing.
             throw URLError(.unknown)
+        case .respondAfter(let delay, let status, let body):
+            do {
+                try await Task.sleep(for: delay)
+            } catch {
+                lock.withLock { cancelled += 1 }
+                throw URLError(.cancelled)
+            }
+            let response = HTTPURLResponse(
+                url: request.url ?? URL(fileURLWithPath: "/"),
+                statusCode: status,
+                httpVersion: nil,
+                headerFields: nil
+            )
+            guard let response else { throw URLError(.badServerResponse) }
+            return (body, response)
         }
     }
+}
+
+/// The text a recorded TMDB search asked for (its `query` parameter), or
+/// `nil` for a request that is not a TMDB search. Also reads MusicBrainz's
+/// `query` parameter, which holds the whole Lucene search.
+private func autoTagRunnerSearchText(_ request: URLRequest) -> String? {
+    guard let url = request.url,
+          let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else {
+        return nil
+    }
+    return items.first { $0.name == "query" }?.value
 }
 
 /// One request that never answers until its task is cancelled.
@@ -349,10 +399,11 @@ final class AutoTagRunnerTests: XCTestCase {
     )
 
     /// A song: one plain audio stream, no cover art. Named "Artist - Title"
-    /// (an ASCII hyphen) so the shared, existing `FilenameParser`/
-    /// `MusicBrainzTagMapping.seedQuery` path already finds the artist —
-    /// most tests below don't need the runner's OWN en-dash fallback
-    /// (`musicArtistTitleFromFileName`), which has its own dedicated tests.
+    /// (a spaced ASCII hyphen), the plainest shape the runner's own
+    /// file-name split (`musicArtistTitleFromFileName`) accepts, so most
+    /// tests below get an artist without needing a tag. The split's other
+    /// shapes (en dash, a leading track number, a hyphen inside a name) have
+    /// their own dedicated tests.
     private static func song(
         named name: String = "Queen - Bohemian Rhapsody.flac",
         seconds: Double? = 354,
@@ -871,16 +922,17 @@ final class AutoTagRunnerTests: XCTestCase {
     }
 
     func test_success_throughTheRealSettingsSource() async throws {
-        // The same path the engine will take (#508 commit 6): a settings
+        // The same path the engine takes (#508 commit 6): a settings
         // source reads the switch, builds the request, and the runner uses it.
-        let suiteName = "AutoTagRunnerTests.\(UUID().uuidString)"
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
-        defer { defaults.removePersistentDomain(forName: suiteName) }
-        defaults.set(true, forKey: AutoTagSettingsStore.Keys.enabled)
+        // The suite lives in this test's own temporary folder, so nothing is
+        // left in ~/Library/Preferences (see `AutoTagTestDefaults`).
+        let isolated = try AutoTagTestDefaults(label: "Runner")
+        defer { isolated.remove() }
+        isolated.defaults.set(true, forKey: AutoTagSettingsStore.Keys.enabled)
 
         let client = AutoTagRunnerStubHTTPClient(route: Self.inceptionRoute)
         let source = AutoTagSettingsSource(
-            suiteName: suiteName,
+            suiteName: isolated.suiteName,
             tmdbKeyProvider: { autoTagRunnerTestKey },
             httpClient: client,
             musicBrainzThrottle: MusicBrainzRequestThrottle(minimumInterval: .zero)
@@ -974,6 +1026,207 @@ final class AutoTagRunnerTests: XCTestCase {
         XCTAssertLessThan(started.duration(to: .now), .seconds(10))
     }
 
+    // MARK: - A junk title tag: one more search, by the file name (finding 5)
+
+    /// Answers a TMDB search by what it asked for: `found` for any search
+    /// text in `matching`, an empty list for anything else; and every
+    /// details request with `details`. A search text in `hangingOn` never
+    /// answers (until cancelled).
+    private static func routeBySearchText(
+        matching: Set<String>,
+        found: Data,
+        details: Data,
+        hangingOn: Set<String> = []
+    ) -> @Sendable (URLRequest) -> AutoTagRunnerStubHTTPClient.Reply {
+        let empty = emptySearch
+        return { request in
+            guard (request.url?.path ?? "").hasSuffix("/search/movie") else {
+                return .respond(status: 200, body: details)
+            }
+            let text = autoTagRunnerSearchText(request) ?? ""
+            if hangingOn.contains(text) { return .hang }
+            return .respond(status: 200, body: matching.contains(text) ? found : empty)
+        }
+    }
+
+    /// The review's own example: a ripper wrote "Title 1" into the title
+    /// tag, and the file is named "Inception (2010).mkv". The search by the
+    /// tag finds nothing, so the file name is searched, and Inception is
+    /// identified. The file's own title tag is still never replaced.
+    func test_fallback_aJunkTitleTag_isRetriedByTheFileName_andFindsTheFilm() async throws {
+        let client = AutoTagRunnerStubHTTPClient(route: Self.routeBySearchText(
+            matching: ["Inception"], found: Self.inceptionSearch, details: Self.inceptionDetails
+        ))
+        let file = Self.film(tags: ["title": "Title 1"])
+
+        let report = try await Self.lookUp(Self.request(client: client), file)
+
+        XCTAssertEqual(report.outcome, .applied)
+        XCTAssertEqual(report.identifiedFilm?.externalId, String(inceptionID))
+        XCTAssertEqual(report.identifiedFilm?.confidence ?? 0, 1.0, accuracy: 1e-9)
+        XCTAssertEqual(
+            report.searchSeed,
+            .fileNameAfterTitleTag(titleTagQuery: MetadataSearchQuery(mediaType: .movie, title: "Title 1", year: 2010))
+        )
+        XCTAssertNil(report.metadataToAdd["title"], "the file's own title tag is kept, junk or not")
+        XCTAssertEqual(Self.pairs(report.keptExisting)["title"], "Title 1")
+        XCTAssertEqual(report.metadataToAdd["tmdb_id"], String(inceptionID))
+        XCTAssertEqual(
+            client.requests.compactMap(autoTagRunnerSearchText), ["Title 1", "Title 1", "Inception"],
+            "the tag (with the year, then without), then the file name once"
+        )
+    }
+
+    /// A good title tag that matches first time is searched ONCE, even when
+    /// the file name says something else entirely.
+    func test_fallback_aGoodTitleTag_isSearchedOnce() async throws {
+        for name in ["Inception (2010).mkv", "rip_disc1.mkv"] {
+            let client = AutoTagRunnerStubHTTPClient(route: Self.inceptionRoute)
+
+            let report = try await Self.lookUp(Self.request(client: client), Self.film(named: name, tags: ["title": "Inception"]))
+
+            XCTAssertEqual(report.outcome, .applied, name)
+            XCTAssertEqual(report.searchSeed, .titleTag, name)
+            XCTAssertEqual(client.requests.compactMap(autoTagRunnerSearchText), ["Inception"], name)
+            XCTAssertEqual(client.requestCount, 2, "\(name): one search, one details request")
+        }
+    }
+
+    /// A file with no title tag was already searched by its name: there is
+    /// nothing different to try, so there is no second search.
+    func test_fallback_aFileWithNoTitleTag_isSearchedByItsNameOnly() async throws {
+        let client = AutoTagRunnerStubHTTPClient(route: Self.tmdbRoute(search: Self.emptySearch, details: [:]))
+
+        let report = try await Self.lookUp(Self.request(client: client), Self.film())
+
+        XCTAssertEqual(report.searchSeed, .fileName)
+        XCTAssertEqual(client.requests.compactMap(autoTagRunnerSearchText), ["Inception", "Inception"],
+                       "with the year, then without; never a third")
+    }
+
+    /// The second search would ask for the same thing (TMDB ignores case),
+    /// so it is not sent.
+    func test_fallback_isNotSentWhenItWouldSearchForTheSameThing() async throws {
+        let client = AutoTagRunnerStubHTTPClient(route: Self.tmdbRoute(search: Self.emptySearch, details: [:]))
+
+        let report = try await Self.lookUp(Self.request(client: client), Self.film(tags: ["title": "inception"]))
+
+        XCTAssertEqual(report.searchSeed, .titleTag)
+        XCTAssertEqual(client.requests.compactMap(autoTagRunnerSearchText), ["inception", "inception"])
+    }
+
+    /// A failure is not retried with the file name: the same service would
+    /// very likely fail the same way, and a rate limit should not be pressed
+    /// harder.
+    func test_fallback_isNotTriedAfterAFailure() async throws {
+        for status in [429, 503] {
+            let client = AutoTagRunnerStubHTTPClient(route: { _ in .respond(status: status, body: Data()) })
+
+            let report = try await Self.lookUp(Self.request(client: client), Self.film(tags: ["title": "Title 1"]))
+
+            XCTAssertNotNil(Self.failureReason(report), "\(status)")
+            XCTAssertEqual(client.requestCount, 1, "\(status): no second search after a failure")
+        }
+    }
+
+    /// Each search is judged on its own by the same threshold and tie rule,
+    /// so neither can apply a match the rules reject.
+    func test_fallback_neverAppliesAMatchThatFailsTheThresholdOrTheTie() async throws {
+        // A tie from the file-name search: two films called Solaris, 0.025
+        // apart (the same pair as `test_ambiguity_twoDifferentFilmsNeckAndNeck`).
+        let solaris = Self.searchBody([(1, "Solaris", "2002-11-27"), (2, "Solaris", "1972-03-20")])
+        let solarisDetails: [Int: Data] = [
+            1: Self.detailsBody(id: 1, title: "Solaris", date: "2002-11-27", runtime: 100, genres: ["Drama"]),
+            2: Self.detailsBody(id: 2, title: "Solaris", date: "1972-03-20", runtime: 101, genres: ["Drama"]),
+        ]
+        // Copied into a local so the `@Sendable` closure captures a plain
+        // `Data` value, not the test class's type (the same care
+        // `test_anEmptyYearSearch_isRetriedWithoutTheYear_andCanStillMatch` takes).
+        let empty = Self.emptySearch
+        let tieRoute: @Sendable (URLRequest) -> AutoTagRunnerStubHTTPClient.Reply = { request in
+            let path = request.url?.path ?? ""
+            if path.hasSuffix("/search/movie") {
+                return .respond(status: 200, body: autoTagRunnerSearchText(request) == "Solaris" ? solaris : empty)
+            }
+            if let id = path.split(separator: "/").last.flatMap({ Int($0) }), let body = solarisDetails[id] {
+                return .respond(status: 200, body: body)
+            }
+            return .respond(status: 404, body: Data())
+        }
+        let tieClient = AutoTagRunnerStubHTTPClient(route: tieRoute)
+        let tie = try await Self.lookUp(
+            Self.request(client: tieClient), Self.film(named: "Solaris.mkv", minutes: 100, tags: ["title": "Title 1"])
+        )
+        guard case .ambiguous = tie.outcome else {
+            return XCTFail("expected the file-name search's tie, got \(tie.outcome)")
+        }
+        XCTAssertTrue(tie.tagsToAdd.isEmpty)
+        XCTAssertNil(tie.identifiedFilm)
+
+        // Below the threshold both times: TMDB returns Inception for both
+        // searches, but the file runs 90 minutes against the film's 148, so
+        // neither search's best reaches 0.7.
+        let lowClient = AutoTagRunnerStubHTTPClient(route: Self.inceptionRoute)
+        let low = try await Self.lookUp(Self.request(client: lowClient), Self.film(minutes: 90, tags: ["title": "Title 1"]))
+        guard case .belowThreshold(let best, _) = low.outcome else {
+            return XCTFail("expected below threshold, got \(low.outcome)")
+        }
+        XCTAssertEqual(best.confidence, 0.5, accuracy: 1e-9, "the file-name search's own score, not a blend")
+        XCTAssertTrue(low.tagsToAdd.isEmpty)
+        XCTAssertNil(low.identifiedFilm)
+        XCTAssertEqual(lowClient.requests.compactMap(autoTagRunnerSearchText), ["Title 1", "Inception"])
+    }
+
+    /// The time limit still ends the lookup when it runs out during the
+    /// SECOND search, and that search's request is cancelled, not left
+    /// running.
+    func test_fallback_theDeadlineCutsOffTheSecondSearch() async throws {
+        let client = AutoTagRunnerStubHTTPClient(route: Self.routeBySearchText(
+            matching: [], found: Self.emptySearch, details: Self.inceptionDetails, hangingOn: ["Inception"]
+        ))
+        let started = ContinuousClock.now
+
+        let report = try await Self.lookUp(
+            Self.request(client: client, deadline: .milliseconds(500)), Self.film(tags: ["title": "Title 1"])
+        )
+
+        XCTAssertEqual(report.outcome, .failed(reason: "TMDB didn't answer within 0.5 seconds."))
+        XCTAssertEqual(client.requests.compactMap(autoTagRunnerSearchText), ["Title 1", "Title 1", "Inception"])
+        XCTAssertEqual(client.cancelledCount, 1, "the file-name search was cancelled, not left running")
+        XCTAssertLessThan(started.duration(to: .now), .seconds(10))
+    }
+
+    /// Both searches share ONE time limit: the second never gets a fresh
+    /// one. See this file's header for why this one test measures time.
+    func test_fallback_bothSearchesShareOneDeadline() async throws {
+        let empty = Self.emptySearch
+        let route: @Sendable (URLRequest) -> AutoTagRunnerStubHTTPClient.Reply = { request in
+            let items = URLComponents(url: request.url ?? URL(fileURLWithPath: "/"), resolvingAgainstBaseURL: false)?.queryItems ?? []
+            switch autoTagRunnerSearchText(request) ?? "" {
+            case "Title 1" where items.contains(where: { $0.name == "year" }):
+                // The first search uses up 1.5 s of the 2.5 s limit.
+                return .respondAfter(delay: .milliseconds(1500), status: 200, body: empty)
+            case "Title 1":
+                return .respond(status: 200, body: empty)
+            default:
+                return .hang
+            }
+        }
+        let client = AutoTagRunnerStubHTTPClient(route: route)
+        let started = ContinuousClock.now
+
+        let report = try await Self.lookUp(
+            Self.request(client: client, deadline: .milliseconds(2500)), Self.film(tags: ["title": "Title 1"])
+        )
+        let elapsed = started.duration(to: .now)
+
+        XCTAssertEqual(report.outcome, .failed(reason: "TMDB didn't answer within 2.5 seconds."))
+        XCTAssertLessThan(
+            elapsed, .milliseconds(3600),
+            "a fresh limit for the second search could not end before 4 s; took \(elapsed)"
+        )
+    }
+
     // MARK: - Music: choosing an artist to search with (pure, no network)
 
     func test_plan_music_artistFromATagIsUsed() {
@@ -985,9 +1238,8 @@ final class AutoTagRunnerTests: XCTestCase {
     }
 
     func test_plan_music_artistFromAHyphenFileNameIsUsed() {
-        // The shared `FilenameParser`/`MusicBrainzTagMapping.seedQuery` path
-        // already handles the ASCII hyphen; this pins that the runner's own
-        // plan carries it through untouched.
+        // A SPACED ASCII hyphen: the runner's own split
+        // (`musicArtistTitleFromFileName`) gives the artist and the title.
         let plan = AutoTagRunner.plan(for: Self.song(named: "Queen - Bohemian Rhapsody.flac"))
         guard case .music(let query) = plan else {
             return XCTFail("expected .music, got \(plan)")
@@ -997,9 +1249,9 @@ final class AutoTagRunnerTests: XCTestCase {
     }
 
     func test_plan_music_artistFromAnEnDashFileNameIsUsed() {
-        // The shared parser only recognises an ASCII hyphen; an en dash is
-        // the runner's OWN fallback (`musicArtistTitleFromFileName`), which
-        // exists because this exact shape is common in real music files.
+        // The shared parser only recognises an ASCII hyphen; the runner's
+        // own split (`musicArtistTitleFromFileName`) also accepts an en
+        // dash, because this exact shape is common in real music files.
         let plan = AutoTagRunner.plan(for: Self.song(named: "Queen – Bohemian Rhapsody.flac"))
         guard case .music(let query) = plan else {
             return XCTFail("expected .music, got \(plan)")
@@ -1011,9 +1263,10 @@ final class AutoTagRunnerTests: XCTestCase {
     // MARK: A track number is never an artist (orchestrator review of 5/10)
 
     /// "01 - Song Title" is a very common music file name. The shared parser
-    /// reads it as the artist "01". A track number must not satisfy the
-    /// "an artist is required" gate, so this plans music with NO artist, and
-    /// the run then skips it, sending nothing.
+    /// reads it as the artist "01"; the runner never uses the parser's
+    /// artist, and its own split refuses a digits-only artist. A track number
+    /// must not satisfy the "an artist is required" gate, so this plans music
+    /// with NO artist, and the run then skips it, sending nothing.
     func test_plan_music_aLeadingTrackNumberIsNotAnArtist() {
         let plan = AutoTagRunner.plan(for: Self.song(named: "01 - Song Title.flac"))
         guard case .music(let query) = plan else {
@@ -1034,8 +1287,7 @@ final class AutoTagRunnerTests: XCTestCase {
     }
 
     /// An `artist` TAG made only of digits is a real artist ("311" is a band)
-    /// and is kept. Only a digits-only artist guessed from the FILE NAME is
-    /// discarded.
+    /// and is kept. Only a file NAME can never give a digits-only artist.
     func test_plan_music_aDigitsOnlyArtistTagIsKept() {
         let file = Self.song(named: "Track 1.flac", tags: ["artist": "311", "title": "Down"])
         let plan = AutoTagRunner.plan(for: file)
@@ -1043,6 +1295,117 @@ final class AutoTagRunnerTests: XCTestCase {
             return XCTFail("expected .music, got \(plan)")
         }
         XCTAssertEqual(query.artist, "311")
+    }
+
+    /// Fable review of #508, finding 6: the same band in an `album_artist`
+    /// tag, with no `artist` tag, was thrown away as if it were a track
+    /// number from the file name, so the file was skipped as "no artist".
+    /// A tag is a tag, whichever of the two keys it is under.
+    func test_plan_music_aDigitsOnlyAlbumArtistTagIsKept_andIsLookedUp() async throws {
+        let file = Self.song(named: "Track 4.flac", tags: ["album_artist": "311"])
+        let plan = AutoTagRunner.plan(for: file)
+        guard case .music(let query) = plan else {
+            return XCTFail("expected .music, got \(plan)")
+        }
+        XCTAssertEqual(query.artist, "311")
+
+        // And it really is looked up, rather than skipped for "no artist".
+        let client = AutoTagRunnerStubHTTPClient(route: Self.musicBrainzRoute(search: Self.emptyMusicSearch))
+        let report = try await Self.lookUp(Self.request(client: client), file)
+        XCTAssertEqual(report.provider, .musicBrainz)
+        XCTAssertEqual(client.requestCount, 1)
+        let sent = try XCTUnwrap(client.requests.first.flatMap(autoTagRunnerSearchText))
+        XCTAssertTrue(sent.contains(#"artist:"311""#), "the artist sent was: \(sent)")
+    }
+
+    // MARK: Hyphens inside names (Fable review of #508, finding 4)
+
+    /// "Jay-Z - 99 Problems.flac": the shared parser splits on every hyphen
+    /// and would send the artist "Jay". The runner splits only on the SPACED
+    /// dash, before anything else is consulted.
+    func test_plan_music_jayZ_theArtistComesOnlyFromTheSpacedDash() {
+        let plan = AutoTagRunner.plan(for: Self.song(named: "Jay-Z - 99 Problems.flac"))
+        guard case .music(let query) = plan else {
+            return XCTFail("expected .music, got \(plan)")
+        }
+        XCTAssertEqual(query.artist, "Jay-Z")
+        XCTAssertEqual(query.title, "99 Problems")
+    }
+
+    func test_run_music_jayZ_sendsTheWholeArtistToMusicBrainz() async throws {
+        let client = AutoTagRunnerStubHTTPClient(route: Self.musicBrainzRoute(search: Self.emptyMusicSearch))
+
+        _ = try await Self.lookUp(Self.request(client: client), Self.song(named: "Jay-Z - 99 Problems.flac"))
+
+        let sent = try XCTUnwrap(client.requests.first.flatMap(autoTagRunnerSearchText))
+        XCTAssertTrue(sent.contains(#"artist:"Jay-Z""#), "the artist sent was: \(sent)")
+        XCTAssertTrue(sent.contains(#"recording:"99 Problems""#), "the title sent was: \(sent)")
+    }
+
+    /// With NO spaced dash, the shared parser's guess ("Jay") is never used:
+    /// there is no artist, so nothing is sent at all.
+    func test_run_music_anUnspacedHyphenNeverGivesAnArtist_andSendsNothing() async throws {
+        let file = Self.song(named: "Jay-Z-99 Problems.flac")
+        guard case .music(let query) = AutoTagRunner.plan(for: file) else {
+            return XCTFail("expected .music, got \(AutoTagRunner.plan(for: file))")
+        }
+        XCTAssertNil(query.artist, "the parser's any-hyphen guess must not become the artist")
+
+        let client = AutoTagRunnerStubHTTPClient(route: Self.bohemianRhapsodyRoute)
+        let report = try await Self.lookUp(Self.request(client: client), file)
+        XCTAssertEqual(report.outcome, .skipped(reason: AutoTagRunner.Reasons.noArtistForMusic))
+        XCTAssertEqual(client.requestCount, 0)
+    }
+
+    /// "Kill Bill - Volume 1.mkv" has no year, so the shared parser splits it
+    /// on the hyphen and keeps "Volume 1". The runner searches the whole
+    /// cleaned name instead. A hyphen INSIDE a word ("Spider-Man") and a
+    /// "Title (Year)" name are unaffected.
+    func test_plan_film_aYearlessHyphenatedName_isSearchedWhole() {
+        let cases: [(file: String, title: String, year: Int?)] = [
+            ("Kill Bill - Volume 1.mkv", "Kill Bill - Volume 1", nil),
+            ("Some Film - Director's Cut.mkv", "Some Film - Director's Cut", nil),
+            ("Spider-Man.mkv", "Spider-Man", nil),
+            ("Kill.Bill.-.Volume.1.mkv", "Kill Bill - Volume 1", nil),
+            ("Kill Bill - Volume 1 (2003).mkv", "Kill Bill - Volume 1", 2003),
+        ]
+        for testCase in cases {
+            XCTAssertEqual(
+                AutoTagRunner.plan(for: Self.film(named: testCase.file, minutes: 111)),
+                .film(MetadataSearchQuery(mediaType: .movie, title: testCase.title, year: testCase.year)),
+                testCase.file
+            )
+        }
+    }
+
+    /// The unattended danger the review described: a same-length film that
+    /// is actually called "Volume 1" would have scored 0.85 and been applied
+    /// to "Kill Bill - Volume 1.mkv". It must never even be searched for.
+    func test_run_film_aYearlessHyphenatedName_neverSearchesTheLastFragment() async throws {
+        let volumeOne = Self.searchBody([(9, "Volume 1", "2001-01-01")])
+        let route: @Sendable (URLRequest) -> AutoTagRunnerStubHTTPClient.Reply = { request in
+            let path = request.url?.path ?? ""
+            if path.hasSuffix("/search/movie") {
+                // TMDB would find the wrong film for the fragment, and
+                // nothing for the whole name.
+                return autoTagRunnerSearchText(request) == "Volume 1"
+                    ? .respond(status: 200, body: volumeOne)
+                    : .respond(status: 200, body: Data(#"{"page":1,"results":[]}"#.utf8))
+            }
+            return .respond(status: 200, body: Data(#"""
+            {"id":9,"title":"Volume 1","release_date":"2001-01-01","runtime":111,"overview":"x","genres":[]}
+            """#.utf8))
+        }
+        let client = AutoTagRunnerStubHTTPClient(route: route)
+
+        let report = try await Self.lookUp(Self.request(client: client), Self.film(named: "Kill Bill - Volume 1.mkv", minutes: 111))
+
+        XCTAssertEqual(
+            report.outcome,
+            .noMatch(searchedFor: MetadataSearchQuery(mediaType: .movie, title: "Kill Bill - Volume 1"))
+        )
+        XCTAssertEqual(client.requests.compactMap(autoTagRunnerSearchText), ["Kill Bill - Volume 1"])
+        XCTAssertTrue(report.tagsToAdd.isEmpty)
     }
 
     func test_plan_music_aTagTitleIsNeverOverwrittenByTheFileNameFallback() {

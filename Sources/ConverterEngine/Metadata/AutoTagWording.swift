@@ -55,6 +55,12 @@
 //     file's `.failed` wording is simply `"<reason> Converted without extra
 //     tags."` — every `reason` reaching here has already been built as a
 //     complete sentence by `AutoTagRunner`.
+//   * Not in the plan at all (added after the Fable review of #508, finding
+//     5): a film line ends by saying what was searched by: the title tag,
+//     the file name, or the file name after the title tag found no sure
+//     match (`searchSeedNote`). Without it, a file tagged "Title 1" but
+//     matched by its name would be logged with no hint of why its title tag
+//     was not used.
 // ============================================================================
 
 import Foundation
@@ -132,9 +138,47 @@ public enum AutoTagWording {
 
     // MARK: Lookup wording
 
-    /// `AutoTagLookupReport` → one line, covering every `AutoTagOutcome`
-    /// case with no `default:` (see this file's header).
+    /// `AutoTagLookupReport` → one line: the outcome's sentence, then, for a
+    /// film search, one more saying what was searched by (`searchSeedNote`).
     private static func lookupMessage(_ report: AutoTagLookupReport) -> String {
+        let text = outcomeMessage(report)
+        guard let note = searchSeedNote(report) else { return text }
+        return "\(text) \(note)"
+    }
+
+    /// Which search a film line came from (Fable review of #508, finding 5):
+    /// the `title` tag, the file name, or the file name AFTER the title tag
+    /// found no sure match. `nil`, so nothing is added, when the report
+    /// carries no seed (a skip, any music lookup, a lookup that ran out of
+    /// time) and for `.failed` and `.skipped`. A failure's line is about the
+    /// service, not the search, and a skip searched for nothing.
+    ///
+    /// The earlier title-tag search is quoted by its title only, without a
+    /// year: the year was the same in both searches (see
+    /// `AutoTagRunner.filmQueryFromFileName`), and "('Title 1 (2010)')"
+    /// reads as if the year were part of the tag.
+    static func searchSeedNote(_ report: AutoTagLookupReport) -> String? {
+        guard let seed = report.searchSeed else { return nil }
+        switch report.outcome {
+        case .applied, .matchedNothingToAdd, .belowThreshold, .ambiguous, .noMatch:
+            break
+        case .skipped, .failed:
+            return nil
+        }
+        switch seed {
+        case .titleTag:
+            return "Searched by the file's title tag."
+        case .fileName:
+            return "Searched by the file name."
+        case .fileNameAfterTitleTag(let titleTagQuery):
+            return "Searched by the file name, because searching by the title tag "
+                + "('\(titleTagQuery.title)') found no sure match."
+        }
+    }
+
+    /// The outcome's own sentence, covering every `AutoTagOutcome` case
+    /// with no `default:` (see this file's header).
+    private static func outcomeMessage(_ report: AutoTagLookupReport) -> String {
         let provider = report.provider.map(shortName) ?? "the lookup"
         switch report.outcome {
         case .applied:

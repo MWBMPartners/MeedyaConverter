@@ -5,10 +5,12 @@
 // of this file, via any medium, is strictly prohibited.
 // ============================================================================
 //
-// Coverage for `AutoTagMerge.additions`, the "only add what's missing" rule
-// the (not-yet-built) auto-tag runner will use. Everything under test is
-// `public`; no `@testable import` (matching the repo convention). Pure logic,
-// no network, no I/O.
+// Coverage for `AutoTagMerge.additions`, the "only add what's missing" rule.
+// The auto-tag runner uses it for every accepted match: `AutoTagRunner.judge`
+// (films, #508 commit 4) and `AutoTagRunner.judgeMusic` (music, commit 5)
+// both call it, and the engine adds only what it returns. Everything under
+// test is `public`; no `@testable import` (matching the repo convention).
+// Pure logic, no network, no I/O.
 // ============================================================================
 
 import Foundation

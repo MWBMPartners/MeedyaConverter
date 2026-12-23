@@ -76,9 +76,22 @@ struct AutoTagSettingsSection: View {
             Toggle("Look each file up and add the tags it's missing", isOn: $enabled)
                 .accessibilityLabel("Automatically look up and tag files while converting")
 
+            // What is SENT, checked against the code (Fable review of #508,
+            // finding 3: this caption used to say only "title (and year)",
+            // leaving out the artist sent for music). Films:
+            // `TMDBLookupService.searchMovies(title:year:language:)`. Music:
+            // `MusicBrainzLookupService.searchRecordings(title:artist:)`.
+            // Where those come from: `AutoTagRunner.filmQuery` / `musicQuery`
+            // (tags first, then the file name), plus the one extra film
+            // search by the file name (`lookUpFilmWithFileNameFallback`).
+            // This is the sentence a person reads when deciding to turn the
+            // switch on, so it must not under-state what leaves the Mac.
             Text(
                 "Films are looked up on TMDB and music on MusicBrainz. When this is on, "
-                + "each file's title (and year, if known) is sent to them."
+                + "each film's title (and year, if known) is sent to TMDB, and each song's "
+                + "title and artist to MusicBrainz. These come from the file's own tags, or "
+                + "from its file name where it has none. If a film's title tag finds no sure "
+                + "match, the title in its file name is tried as well."
             )
             .font(.caption)
             .foregroundStyle(.secondary)

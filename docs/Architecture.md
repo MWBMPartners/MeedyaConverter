@@ -283,8 +283,9 @@ AutoTagRunner.run(...)
     │  ("not connected yet" for TVDB/Discogs/fingerprinting, "no TMDB key"
     │  for a film with none saved)
     │
-    │  races the actual lookup against:
-    │    - a 30s deadline (AutoTagSettingsSource.deadline)
+    │  races the actual lookup (for a film, up to two searches: the title
+    │  tag, then the file name) against:
+    │    - a 30s deadline (AutoTagSettingsSource.deadline), for the whole lookup
     │    - a 0.25s poll of "has Stop been pressed for this job?"
     │  — the first of the three to finish wins; the other two are cancelled
     │
@@ -324,9 +325,40 @@ AutoTagJobEvent → EncodingEngine.autoTagEvents → AutoTagWording → Activity
 **Never fails the encode.** A lookup that is off, skipped, not confident
 enough, ambiguous, unreachable, or too slow is not an error: the file is
 converted exactly as it would have been without auto-tagging, and what
-happened is one line in the Activity Log. Only the user pressing Stop while
-a lookup is in flight throws — the same `CancellationError` a Stop pressed
-during FFmpeg itself would throw.
+happened is one line in the Activity Log. Only the user pressing Stop makes
+`encode` throw, and what it throws depends on when:
+
+- **Before FFmpeg has started** (during the source probe or the lookup):
+  `encode` throws `CancellationError`, and the job shows as Cancelled.
+- **Once FFmpeg is running** (unchanged by #508): Stop kills the FFmpeg
+  process, which exits with an error, so `encode` throws
+  `EncodingEngineError.encodingFailed` and the job shows as **Failed**, not
+  Cancelled. That mismatch predates #508 and is issue #522.
+
+(An earlier version of this paragraph said a Stop during FFmpeg throws the
+same `CancellationError`. It does not. This was corrected after the Fable
+review of #508.)
+
+**Pause during the lookup.** Pause used to reach only a running FFmpeg
+process, so a Pause pressed during the lookup reached nothing, and FFmpeg
+then started at full speed while the job showed as Paused. Since the Fable
+review of #508, the engine remembers a pause for a job that has no FFmpeg
+process yet, and `runFFmpegPass` does not launch the next FFmpeg pass until
+Resume, or until Stop, which throws `CancellationError` and launches nothing.
+The lookup itself is only a network request, so it carries on and may finish
+(and log its line) during the pause. See "Pausing" in
+`EncodingEngine.encode`'s doc comment.
+
+**What is searched for.** A film is searched by its `title` tag if it has
+one, otherwise by its file name. If the search by the tag finds no confident,
+unambiguous match, the file name is searched once more, within the same 30
+seconds (a ripper's "Title 1" tag on "Inception (2010).mkv" is the common
+case). Each search is judged on its own by the threshold and the tie rule.
+The runner does not use the shared `FilenameParser`'s habit of splitting a
+yearless name on every hyphen: "Kill Bill - Volume 1.mkv" is searched whole,
+not as "Volume 1", and a music artist is taken from a file name only across
+a spaced dash, so "Jay-Z - 99 Problems.flac" gives "Jay-Z" (the parser itself
+is issue #514). Music is searched by title and artist, from tags first.
 
 **Only one engine carries a settings source.** `EncodingEngine.autoTagSettings`
 defaults to `nil`, and only `AppViewModel.init` passes one (reading the same

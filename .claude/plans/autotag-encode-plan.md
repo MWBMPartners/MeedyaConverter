@@ -321,7 +321,25 @@ found while writing the docs (commit 10):
   `artist` tag) is treated as a track number, never an artist — otherwise
   "01 - Song Title.mp3" would satisfy the "an artist is required" safety
   gate with the artist "01". See `AutoTagRunner.musicArtistTitleFromFileName`
-  and `musicQuery`'s own doc comments.
+  and `musicQuery`'s own doc comments. **Changed after the Fable review
+  (finding 4):** the runner no longer uses the shared parser's artist guess
+  at all. A file-name artist now comes ONLY from that spaced-dash split,
+  consulted first, so "Jay-Z - 99 Problems" gives "Jay-Z". Any `artist` or
+  `album_artist` TAG is trusted, digits or not (finding 6: "311").
+- **Changes after the Fable fallback review of 25 Sept** (`.claude/reviews/
+  fallback-2026-09-25-508-fable.md`; all nine findings MINOR):
+  - Pause during the lookup is now honoured. The engine remembers a pause
+    for a job with no FFmpeg process yet and launches no FFmpeg pass until
+    Resume or Stop (`EncodingEngine`, "Pausing").
+  - A yearless, hyphenated FILM name is searched whole ("Kill Bill - Volume
+    1"), not by the shared parser's last fragment ("Volume 1"). The parser
+    itself is unchanged (issue #514).
+  - A film whose `title` tag search finds no confident, unambiguous match is
+    searched once more by its file name, inside the same 30 s deadline, and
+    each search is judged on its own (`lookUpFilmWithFileNameFallback`).
+    This reverses the plan's "title tag only" seeding for that one case.
+    Music has no such second search (a follow-up).
+  - The Activity Log line for a film now says what it was searched by.
 - **`AutoTagJobEvent.lookup` carries the whole `AutoTagLookupReport`**, not
   just its `outcome` — the planned success wording ("Tagged from TMDB: …
   Added: … Kept the file's own: …") needs the provider and both tag lists,

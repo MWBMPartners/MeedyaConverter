@@ -888,3 +888,20 @@ The macOS App Store has specific guidelines that may affect certain features:
 ---
 
 Last updated: 2026-04-03
+
+## Verified remux and native track-label targets
+
+The goal is an export that preserves the identified source media and shows exactly what will be copied, derived or renamed. Use the actual container for preflight. Choose the output muxer explicitly and verify the staged file before publishing. Preserve chapter titles, timings and unrelated data tracks when rebuilding a referenced QuickTime chapter index. Compare retained packets, track start offsets and the metadata the target container can carry. Permit experimental TrueHD-in-MP4 when verification passes.
+
+Offer optional AAC and PCM-verified ALAC companions. Keep the source for spatial, matrix, loudness and dynamic-range information or uncertain equivalence. Preserve sample rate, precision, channel count and layout where supported. Explain any reduction or downmix and require confirmation. Rank the default within the original default language and role, then by spatial capability and channel count. Keep companions available without changing their source role.
+
+Author explicit acyclic MP4 fallback references. Match language and role, prefer the same layout and then count, and confirm suggested existing matches. The channel counts in the Dear Evan Hansen reference matrix are examples. An added AAC companion must be reachable from its retained source. Preserve existing names by default. Offer optional audio, subtitle and caption titles using the shared language table, full BCP 47 tags and conventional native wording such as Português brasileiro.
+
+Sequence the work through [transactional muxing](https://github.com/MWBMPartners/MeedyaConverter/issues/552), [audio and fallback](https://github.com/MWBMPartners/MeedyaConverter/issues/553), and [subtitle and caption muxing](https://github.com/MWBMPartners/MeedyaConverter/issues/555) under [the preservation plan](https://github.com/MWBMPartners/MeedyaConverter/issues/551). Use the strongest tier at high effort for design and independent review, and a suitable lower-cost tier at medium effort for implementation. Keep the helper reference recipes separate from Converter acceptance.
+
+
+## MacRemuxHelper proof of concept and adoption
+
+Adopt the Core track policy in the mux planner and verification pipeline. Cover Dolby Vision and HDR precision, audio start offsets and chapter boundaries, inline lossless-source selection, duplicate AAC suppression, subtitle geometry, OCR sidecar recovery and CEA generation. Read and write Subler-compatible media characteristics and verify original media packets on copy paths. Test the supported engines and distribution targets separately.
+
+The helper’s signed local MP4 fixture showed Main Program Content and Original Content checked in Subler for original video and audio. The wider mux, audio and subtitle evidence is recorded in the [MacRemuxHelper project plan](https://github.com/MeedyaSuite/MacRemuxHelper/blob/main/docs/PROJECT_PLAN.md). This is evidence for implementation and tests in this project. Track adoption in [MeedyaConverter #551](https://github.com/MWBMPartners/MeedyaConverter/issues/551).

@@ -199,6 +199,59 @@ final class AutoTagWordingTests: XCTestCase {
         )
     }
 
+    // MARK: .lookup — what a film search was seeded from (Fable review of #508, finding 5)
+
+    /// The line a file tagged "Title 1" but named "Inception (2010).mkv"
+    /// gets: it says the title tag was tried first and why the file name
+    /// was used. The tag is quoted by its title alone, without the year.
+    func test_lookup_applied_afterTheTitleTagFoundNothing_saysSo() {
+        let film = MetadataResult(source: .tmdb, externalId: "27205", title: "Inception", year: 2010, confidence: 1.0)
+        let report = AutoTagLookupReport(
+            outcome: .applied,
+            provider: .tmdb,
+            tagsToAdd: [MediaTag(key: "date", value: "2010")],
+            keptExisting: [MediaTag(key: "title", value: "Title 1")],
+            identifiedFilm: film,
+            searchSeed: .fileNameAfterTitleTag(
+                titleTagQuery: MetadataSearchQuery(mediaType: .movie, title: "Title 1", year: 2010)
+            )
+        )
+        XCTAssertEqual(
+            AutoTagWording.message(for: wordingTestEvent(.lookup(report))),
+            "Tagged from TMDB: 'Inception (2010)', 100% match. Added: date. Kept the file's own: title. "
+                + "Searched by the file name, because searching by the title tag ('Title 1') found no sure match."
+        )
+    }
+
+    func test_lookup_noMatch_byTheTitleTag_and_byTheFileName_sayWhich() {
+        let query = MetadataSearchQuery(mediaType: .movie, title: "Some Obscure Film", year: 1974)
+        let byTag = AutoTagLookupReport(outcome: .noMatch(searchedFor: query), provider: .tmdb, searchSeed: .titleTag)
+        let byName = AutoTagLookupReport(outcome: .noMatch(searchedFor: query), provider: .tmdb, searchSeed: .fileName)
+        XCTAssertEqual(
+            AutoTagWording.message(for: wordingTestEvent(.lookup(byTag))),
+            "TMDB found nothing for 'Some Obscure Film (1974)'. Searched by the file's title tag."
+        )
+        XCTAssertEqual(
+            AutoTagWording.message(for: wordingTestEvent(.lookup(byName))),
+            "TMDB found nothing for 'Some Obscure Film (1974)'. Searched by the file name."
+        )
+    }
+
+    /// A failure's line is about the service, not the search, so no note is
+    /// added even when the report carries a seed; and a report with no seed
+    /// (music, a skip, a timed-out lookup) is worded exactly as before.
+    func test_lookup_seedNote_isLeftOffAFailure_andOffAReportWithNoSeed() {
+        let failed = AutoTagLookupReport(
+            outcome: .failed(reason: "TMDB returned HTTP 503."), provider: .tmdb, searchSeed: .titleTag
+        )
+        XCTAssertEqual(
+            AutoTagWording.message(for: wordingTestEvent(.lookup(failed))),
+            "TMDB returned HTTP 503. Converted without extra tags."
+        )
+        let music = AutoTagLookupReport(outcome: .applied, provider: .musicBrainz, tagsToAdd: [MediaTag(key: "album", value: "x")])
+        XCTAssertEqual(AutoTagWording.message(for: wordingTestEvent(.lookup(music))), "Tagged from MusicBrainz. Added: album.")
+    }
+
     // MARK: .nfo
 
     func test_nfo_written_pinnedWording_andIsNotAWarning() {

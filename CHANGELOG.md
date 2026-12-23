@@ -55,7 +55,10 @@
   overwritten. A lookup is capped at about 30 seconds and can never fail the
   encode — a slow, unreachable, not-confident-enough or ambiguous result just
   means the file converts without the extra tags, and the Activity Log says
-  what happened. Applies only to the app's own encoder: encoding pipelines
+  what happened. A film whose title tag finds no sure match (a ripper's
+  "Title 1", say) is searched once more by its file name within the same
+  time limit, and Pause now holds a job that is still being looked up, so its
+  conversion waits until you resume. Applies only to the app's own encoder: encoding pipelines
   and the `meedya-convert` command-line tool don't tag files. Renaming the
   output, embedding artwork, TV episodes, a CLI flag, and the REST API path
   are deliberately not part of this and are tracked as follow-ups (#508).

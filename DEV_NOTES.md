@@ -460,3 +460,9 @@ Add new resource files to the `exclude` list in `Package.swift`.
 
 ### SwiftLint shows errors from dependencies
 The `.swiftlint.yml` config limits scanning to `Sources/` and `Tests/`. If annotations still appear from `.build/`, verify the config is being loaded.
+
+## Remux reference fixtures
+
+MacRemuxHelper is an interim reference. Its tests demonstrated AAC fallback readback, correctly identified containers with misleading extensions, verified chapter indexes, selected TrueHD MP4 remuxes, PCM-verified ALAC and native title readback. Target players still need their own playback, fallback and seek tests. The helper recorded the output-folder workflow, dependency discovery and failure logs in [issues #5–#8](https://github.com/MeedyaSuite/MacRemuxHelper/issues/8).
+
+Use those cases when developing [the Converter plan](https://github.com/MWBMPartners/MeedyaConverter/issues/551). Check a deliberately mismatched staged container, a legacy language field alongside a full BCP 47 tag, an ambiguous fallback, and altered track timing. Distinguish bitstream/metadata verification from device playback. The shared language requirements are in [Core #99](https://github.com/MWBMPartners/MeedyaSuite-core/issues/99).

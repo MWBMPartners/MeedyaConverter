@@ -147,8 +147,56 @@ public final class EncodingEngine: @unchecked Sendable {
     /// of the same job. Only ever touched with `lock` held.
     private var stopRequestedJobIDs: Set<UUID> = []
 
+    /// Jobs in `inFlightJobIDs` that the user has paused and not yet resumed
+    /// (added after the Fable review of #508, finding 1).
+    ///
+    /// Why this exists: pausing works by freezing a RUNNING FFmpeg process
+    /// (`FFmpegProcessController.pauseEncoding()`), so before this set a
+    /// pause pressed while a job had no FFmpeg process — during the source
+    /// probe, during an auto-tag lookup of up to 30 seconds, or in the
+    /// moment between two passes — reached nothing. The app still showed the
+    /// job as Paused, and FFmpeg then started at full speed. Now the pause is
+    /// remembered here, and `runFFmpegPass` will not launch FFmpeg for a job
+    /// in this set until it is resumed or stopped (see "Pausing" in
+    /// `encode`'s doc comment).
+    ///
+    /// Same rules as `stopRequestedJobIDs`: only an id that is in flight is
+    /// ever added, and an id is removed when its last `encode` call ends, so
+    /// a pause can never linger and hold up a later run of the same job.
+    /// Only ever touched with `lock` held.
+    private var pauseRequestedJobIDs: Set<UUID> = []
+
     /// Lock for thread-safe state access.
     private let lock = NSLock()
+
+    /// Makes "record or clear a pause" and "signal the FFmpeg process" one
+    /// step, so a pause and a resume can never cross over each other.
+    ///
+    /// The race it closes: a new pass checks the pause, finds none, and
+    /// starts FFmpeg; a pause pressed in between finds no running process
+    /// to freeze. So after starting FFmpeg the pass checks the pause AGAIN
+    /// and freezes the process itself (`applyPendingPause`). Without this
+    /// lock, a resume could slip in between that second check and the
+    /// freeze, leaving a job frozen that nobody has paused. Every pause,
+    /// every resume, and that second check all run while holding this
+    /// lock.
+    ///
+    /// A SEPARATE lock from `lock`, deliberately. The rule stays that
+    /// `lock` is never held while a controller is signalled (see
+    /// `currentControllers()`). This lock is always taken FIRST, and `lock`
+    /// only briefly inside it, while neither `lock` nor any controller's own
+    /// lock ever takes this one. That one-way order means the two cannot
+    /// deadlock. Signalling is a `kill()` call, which does not block.
+    private let pauseSignalLock = NSLock()
+
+    /// How often a job waiting on a pause checks whether it has been
+    /// resumed or stopped. A tenth of a second: quick enough that Resume
+    /// and Stop feel immediate, and costing nothing while a job sits paused.
+    /// Polled rather than woken by a signal on purpose: a loop that sleeps
+    /// and re-reads two flags under `lock` has no continuation that could be
+    /// resumed twice or never, and it ends by itself when the task is
+    /// cancelled (`Task.sleep` throws).
+    private static let pauseWaitPollInterval: Duration = .milliseconds(100)
 
     // MARK: - Auto-tagging (#508)
 
@@ -354,19 +402,48 @@ public final class EncodingEngine: @unchecked Sendable {
     /// What this does NOT cover: a Stop that arrives after step 6 while no
     /// FFmpeg pass is registered — for example while the separate
     /// `subtitle_tonemap` tool runs in step 8, or in the moment between two
-    /// passes — still reaches nothing, exactly as before #508. Nothing
+    /// passes — still reaches nothing, exactly as before #508, UNLESS the
+    /// job is also paused (see "Pausing" below). Apart from that, nothing
     /// re-checks the flag after step 6.
+    ///
+    /// **Pausing.** `pauseEncoding()` / `pauseEncoding(jobID:)` freeze a
+    /// running FFmpeg process, as they always did. They now ALSO remember
+    /// the pause for a job that has no FFmpeg process at that moment (during
+    /// the source probe, during the auto-tag lookup, or between two passes).
+    /// Before each FFmpeg pass is launched, `runFFmpegPass` waits while a
+    /// pause is pending for its job. The wait ends when the job is resumed
+    /// (`resumeEncoding()` / `resumeEncoding(jobID:)`) and FFmpeg starts.
+    /// It also ends when the job is stopped: it then throws
+    /// `CancellationError` within about a tenth of a second, and nothing is
+    /// launched. Before the Fable review of #508 (finding 1), such a pause
+    /// reached nothing and FFmpeg started at full speed, while the app
+    /// showed the job as Paused.
+    ///
+    /// What a pause does NOT hold still:
+    ///   * The auto-tag lookup itself. It is only a network request, so it
+    ///     carries on and may finish (and log its result) while the job is
+    ///     paused. What waits is the FFmpeg pass after it.
+    ///   * The source probe, the `dovi_tool` and `subtitle_tonemap` tools.
+    ///     They are separate programs this engine does not freeze. The wait
+    ///     holds back only the next FFmpeg pass.
+    ///   * A pause pressed before this job's `encode` call has started, for
+    ///     example in the instant between the app's queue claiming the job
+    ///     and this method's first line. The job is not in flight yet, so
+    ///     nothing is recorded, the same rule as for Stop. (A pause is never
+    ///     remembered for a job that is not running, so it can never hold
+    ///     up a later run of the same job.)
     ///
     /// - Parameters:
     ///   - job: The encoding job configuration.
     ///   - onProgress: Callback for progress updates.
     /// - Throws: `EncodingEngineError` if encoding fails.
     ///   `CancellationError` if a stop was requested for this job before
-    ///   FFmpeg started, or the calling task was cancelled during an
-    ///   auto-tag lookup. (A stop that arrives while FFmpeg is running kills
-    ///   the process exactly as before #508; that usually surfaces as
+    ///   FFmpeg started or while it was paused waiting to start a pass, or
+    ///   the calling task was cancelled during an auto-tag lookup or such a
+    ///   wait. (A stop that arrives while FFmpeg is running kills the
+    ///   process exactly as before #508; that usually surfaces as
     ///   `EncodingEngineError.encodingFailed`, because the killed process
-    ///   exits with a non-zero status.)
+    ///   exits with a non-zero status — issue #522.)
     public func encode(
         job: EncodingJobConfig,
         onProgress: @escaping @Sendable (FFmpegProgressInfo) -> Void = { _ in }
@@ -795,6 +872,14 @@ public final class EncodingEngine: @unchecked Sendable {
                     jobID: job.id,
                     onProgress: { _ in }
                 )
+            } catch is CancellationError {
+                // Added with the pause wait (Fable review of #508, finding
+                // 1): a Stop pressed while this job was paused before one of
+                // the passes above throws `CancellationError` from
+                // `runFFmpegPass`. Swallowing it with the catch-all below
+                // would let the job finish as if nobody had pressed Stop.
+                // Temp files are removed by `encode`'s own `defer`.
+                throw CancellationError()
             } catch {
                 // DV RPU generation/injection failed — output still has HLG, which is valid.
                 // Log but don't fail the encode.
@@ -972,18 +1057,37 @@ public final class EncodingEngine: @unchecked Sendable {
 
     /// Pause every encoding process currently in flight.
     ///
-    /// With a single job running — the only case before Issue #286 — this
-    /// is byte-identical to the previous single-controller behaviour.
+    /// Freezes every running FFmpeg process, as before. Also remembers a
+    /// pause for every job inside `encode` (after the Fable review of #508,
+    /// finding 1), so a job that has no FFmpeg process right now — being
+    /// probed, being looked up, or between two passes — does not launch
+    /// one until `resumeEncoding()` is called or the job is stopped. See
+    /// "Pausing" in `encode`'s doc comment, including what a pause does NOT
+    /// hold still (the lookup's network request carries on).
     public func pauseEncoding() {
-        for controller in currentControllers() {
-            controller.pauseEncoding()
+        pauseSignalLock.withLock {
+            let controllers: [FFmpegProcessController] = lock.withLock {
+                pauseRequestedJobIDs.formUnion(inFlightJobIDs.keys)
+                return Array(activeControllers.values)
+            }
+            // Signalled with `lock` released; see `pauseSignalLock`.
+            for controller in controllers {
+                controller.pauseEncoding()
+            }
         }
     }
 
-    /// Resume every paused encoding process.
+    /// Resume every paused encoding process, and let every job that was
+    /// waiting on a pause (see `pauseEncoding()`) start its next FFmpeg pass.
     public func resumeEncoding() {
-        for controller in currentControllers() {
-            controller.resumeEncoding()
+        pauseSignalLock.withLock {
+            let controllers: [FFmpegProcessController] = lock.withLock {
+                pauseRequestedJobIDs.removeAll()
+                return Array(activeControllers.values)
+            }
+            for controller in controllers {
+                controller.resumeEncoding()
+            }
         }
     }
 
@@ -1003,16 +1107,35 @@ public final class EncodingEngine: @unchecked Sendable {
         }
     }
 
-    /// Pause only the pass belonging to `jobID`. A no-op when that job has
-    /// no pass in flight.
+    /// Pause only the job `jobID`: its FFmpeg pass if one is running and,
+    /// if it is inside `encode`, a remembered pause that stops its next
+    /// FFmpeg pass from launching until it is resumed or stopped (see
+    /// `pauseEncoding()`). Other jobs are untouched. A no-op when that job
+    /// is not in flight at all: nothing is remembered for a job that isn't
+    /// running, so a stale pause can never hold it up when it does run later.
     public func pauseEncoding(jobID: UUID) {
-        controller(forJobID: jobID)?.pauseEncoding()
+        pauseSignalLock.withLock {
+            let controller: FFmpegProcessController? = lock.withLock {
+                if inFlightJobIDs[jobID] != nil {
+                    pauseRequestedJobIDs.insert(jobID)
+                }
+                return activeControllers[jobID]
+            }
+            controller?.pauseEncoding()
+        }
     }
 
-    /// Resume only the pass belonging to `jobID`. A no-op when that job has
-    /// no pass in flight.
+    /// Resume only the job `jobID`: its frozen FFmpeg pass, and its next
+    /// pass if it was waiting on a pause. A no-op when that job is neither
+    /// paused nor running.
     public func resumeEncoding(jobID: UUID) {
-        controller(forJobID: jobID)?.resumeEncoding()
+        pauseSignalLock.withLock {
+            let controller: FFmpegProcessController? = lock.withLock {
+                pauseRequestedJobIDs.remove(jobID)
+                return activeControllers[jobID]
+            }
+            controller?.resumeEncoding()
+        }
     }
 
     /// Stop only the job `jobID`: its FFmpeg pass if one is running, and —
@@ -1055,7 +1178,8 @@ public final class EncodingEngine: @unchecked Sendable {
     }
 
     /// Ends one `encode` call for `jobID`. When it was the last one for that
-    /// id, the id AND its stop flag are removed, so neither outlives the run.
+    /// id, the id AND its stop and pause flags are removed, so none of them
+    /// outlives the run.
     private func endTrackingJob(_ jobID: UUID) {
         lock.withLock {
             let remaining = (inFlightJobIDs[jobID] ?? 1) - 1
@@ -1064,6 +1188,7 @@ public final class EncodingEngine: @unchecked Sendable {
             } else {
                 inFlightJobIDs.removeValue(forKey: jobID)
                 stopRequestedJobIDs.remove(jobID)
+                pauseRequestedJobIDs.remove(jobID)
             }
         }
     }
@@ -1073,6 +1198,56 @@ public final class EncodingEngine: @unchecked Sendable {
     /// quarter of a second from a background task.
     private func isStopRequested(jobID: UUID) -> Bool {
         lock.withLock { stopRequestedJobIDs.contains(jobID) }
+    }
+
+    /// Whether `jobID` is paused and has not been resumed since.
+    private func isPauseRequested(jobID: UUID) -> Bool {
+        lock.withLock { pauseRequestedJobIDs.contains(jobID) }
+    }
+
+    /// Called by `runFFmpegPass` before it launches FFmpeg: returns at once
+    /// when `jobID` is not paused. Otherwise it waits until the job is
+    /// resumed, checking every `pauseWaitPollInterval`.
+    ///
+    /// - Throws: `CancellationError` when the job is stopped while it waits.
+    ///   Stop is checked on every poll, so it wins within about a tenth of a
+    ///   second. It is checked once more after a resume, so a Stop and a
+    ///   Resume pressed within the same poll still end the job rather than
+    ///   launching FFmpeg for a job the user stopped. Also throws
+    ///   `CancellationError` if the calling task is cancelled while
+    ///   waiting (`Task.sleep` does that).
+    ///
+    /// A job that is not paused never reaches the stop checks here, so a
+    /// Stop that arrives between passes with NO pause still reaches nothing,
+    /// exactly as before (see "Stopping" in `encode`'s doc comment). That
+    /// limit was left alone on purpose, to keep this change to pausing.
+    ///
+    /// Holds no lock across the `await`: each check takes and releases
+    /// `lock` on its own.
+    private func waitWhilePauseRequested(jobID: UUID) async throws {
+        guard isPauseRequested(jobID: jobID) else { return }
+        while isPauseRequested(jobID: jobID) {
+            if isStopRequested(jobID: jobID) {
+                throw CancellationError()
+            }
+            try await Task.sleep(for: Self.pauseWaitPollInterval)
+        }
+        if isStopRequested(jobID: jobID) {
+            throw CancellationError()
+        }
+    }
+
+    /// Called by `runFFmpegPass` straight after it has started FFmpeg:
+    /// freezes the new process if `jobID` was paused after
+    /// `waitWhilePauseRequested` last looked but before the process existed.
+    /// A pause in that gap found no process to freeze. See
+    /// `pauseSignalLock` for why this runs under that lock.
+    private func applyPendingPause(to controller: FFmpegProcessController, jobID: UUID) {
+        pauseSignalLock.withLock {
+            if isPauseRequested(jobID: jobID) {
+                controller.pauseEncoding()
+            }
+        }
     }
 
     /// What `autoTagLookupIfSwitchedOn` learned, beyond the tags it already
@@ -1179,9 +1354,11 @@ public final class EncodingEngine: @unchecked Sendable {
 
     /// A lock-protected snapshot of every registered controller.
     ///
-    /// Taken as a snapshot so the (potentially blocking) signal calls above
-    /// happen with `lock` released — a controller's own `pauseEncoding()`
-    /// takes its own lock, and holding both would invite a deadlock.
+    /// Taken as a snapshot so the signal calls in `stopEncoding()` happen
+    /// with `lock` released — a controller's own `stopEncoding()` takes its
+    /// own lock, and holding both would invite a deadlock. The pause and
+    /// resume methods follow the same rule with their own snapshot, taken
+    /// inside `pauseSignalLock` (see that property for why).
     private func currentControllers() -> [FFmpegProcessController] {
         lock.lock()
         defer { lock.unlock() }
@@ -1251,6 +1428,15 @@ public final class EncodingEngine: @unchecked Sendable {
         jobID: UUID,
         onProgress: @escaping @Sendable (FFmpegProgressInfo) -> Void
     ) async throws {
+        // A job the user has paused does not start a new FFmpeg pass until
+        // it is resumed or stopped (Fable review of #508, finding 1). Done
+        // HERE, not once in `encode`, so it covers every pass the same way:
+        // the first one after an auto-tag lookup, the Dolby Vision passes,
+        // the subtitle tone-map passes, and pass 2 of a two-pass encode. For
+        // an id that is not inside `encode` (a `runFFmpeg` caller) nothing
+        // is ever recorded, so this returns at once.
+        try await waitWhilePauseRequested(jobID: jobID)
+
         let controller = FFmpegProcessController(binaryPath: ffmpegPath)
         controller.sourceDuration = sourceDuration
 
@@ -1282,6 +1468,10 @@ public final class EncodingEngine: @unchecked Sendable {
 
         // Start FFmpeg and monitor progress
         let progressStream = try controller.startEncoding(arguments: passArgs)
+
+        // Closes the gap between the wait above and the process existing:
+        // a pause pressed in that moment found nothing to freeze.
+        applyPendingPause(to: controller, jobID: jobID)
 
         for await progressInfo in progressStream {
             onProgress(progressInfo)
