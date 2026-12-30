@@ -22,15 +22,15 @@ MeedyaConverter has its own disc, HDR and lookup code. Choose one version of eac
 
 From internal test builds; not tried on real players yet.
 
-- **An index at the front of an MP4 is not enough.** Subtitles, captions and chapters stored in one block at the end make a player jump there for nearly every line. Store every track in playing order (on a simulated 100 Mbit/s link, a 100-second clip went from 168 requests and 5.5 s to 1 request and 1.7 s) (D-594, #747).
-- **Offer a repair for existing files:** check many, say which need it, rewrite only the layout, compare every packet, then swap (D-596, D-600, #749).
+- **An index at the front of an MP4 is not enough.** Subtitles, captions and chapters stored in one block at the end make a player jump there for nearly every line. Store every track in playing order (on a simulated 100 Mbit/s link, a 100-second clip went from 168 requests and 5.5 s to 1 request and 1.7 s) (D-594, MeedyaMuxer issue 747).
+- **Offer a repair for existing files:** check many, say which need it, rewrite only the layout, compare every packet, then swap (D-596, D-600, MeedyaMuxer issue 749).
 - **Re-ordering traps:** take a sound sample's size from the sound description; do not drop large blocks of data nothing points to; treat uncompressed sound in chunks; leave trimmed uncompressed sound in its old order and say so (D-597, D-601, D-602, D-604, D-605, D-608).
-- **Apple's AAC encoder can leave speakers silent and still report success** (quad, 4.0, 6.0, hexagonal, 6.1, octagonal). Use FFmpeg's own encoder there, and choose after any mix-down (D-593, D-595, D-599, #748).
+- **Apple's AAC encoder can leave speakers silent and still report success** (quad, 4.0, 6.0, hexagonal, 6.1, octagonal). Use FFmpeg's own encoder there, and choose after any mix-down (D-593, D-595, D-599, MeedyaMuxer issue 748).
 - **Test each speaker, not only the result code:** encode a tone in each channel, decode it and measure it.
 - **Large uncompressed sound can be stored as ALAC (MP4, MOV) or FLAC (MKV)** with the same samples; keep it uncompressed when the speaker label would be wrong, a trim is stored in the file, or floating-point sound goes over full scale (D-603, D-611 to D-613).
 - **MKV cannot say where the speakers of uncompressed sound are.** Carry the stated layout beside the file and put it back after every temporary copy (D-582 to D-592).
 - **Never offer a choice that always fails;** test every offered choice against the real job (D-587, D-588).
-- **Trimmed sound may still be in an MP4 or MOV file,** only hidden. Tell the person before they share it (D-614, #756).
+- **Trimmed sound may still be in an MP4 or MOV file,** only hidden. Tell the person before they share it (D-614, MeedyaMuxer issue 756).
 - **Find every reason a job would be refused at the start, in one list,** using the job's own code (D-566).
 - **Test the contract between the app and its worker program** by feeding the worker's real lines to the app's reader (D-570).
 - **A log people can use:** version and settings at the top, each line once, the result at the end, the failure reason also in the status line (D-560, D-561, D-575).
