@@ -1,6 +1,6 @@
 # Learnings from MeedyaMuxer for MeedyaConverter
 
-Written 26 December 2026. MeedyaMuxer (our private proof-of-concept app) is where new MeedyaSuite ideas are tried first, and what it learns is passed on (its decision D-306). "D-" numbers below are MeedyaMuxer decision numbers.
+Written 26 December 2026, updated 30 December 2026. MeedyaMuxer (our proof-of-concept app, public since late December 2026) is where new MeedyaSuite ideas are tried first, and what it learns is passed on (its decision D-306). "D-" numbers below are MeedyaMuxer decision numbers. Full list: https://github.com/MeedyaSuite/MeedyaMuxer/blob/wip/docs/notes/learnings-for-the-meedyasuite.md
 
 **Not verified.** Everything below passes MeedyaMuxer's automated tests, mostly on made-up files. Nobody has yet tried the new screens by hand, HDR10+ or Dolby Vision on real films, the media-server apps (Plex, Jellyfin, Synology) with its output, or a real disc saved end to end. Treat it as a strong starting point, not proof.
 
@@ -17,6 +17,26 @@ HLG to Dolby Vision 8.1 and Dolby Vision profile 5 need a new picture, so they b
 
 ## Watch
 MeedyaConverter has its own disc, HDR and lookup code. Choose one version of each rather than keeping two, and build shared parts once in MeedyaSuite-core (D-307). These lessons fit the preservation plan in #551. Hidden lead-in frames (#560): MP4 and MOV chapters must begin at 0, and a late first chapter moves to 0 (D-090, D-558).
+
+## New since 26 December 2026
+
+From internal test builds; not tried on real players yet.
+
+- **An index at the front of an MP4 is not enough.** Subtitles, captions and chapters stored in one block at the end make a player jump there for nearly every line. Store every track in playing order (on a simulated 100 Mbit/s link, a 100-second clip went from 168 requests and 5.5 s to 1 request and 1.7 s) (D-594, #747).
+- **Offer a repair for existing files:** check many, say which need it, rewrite only the layout, compare every packet, then swap (D-596, D-600, #749).
+- **Re-ordering traps:** take a sound sample's size from the sound description; do not drop large blocks of data nothing points to; treat uncompressed sound in chunks; leave trimmed uncompressed sound in its old order and say so (D-597, D-601, D-602, D-604, D-605, D-608).
+- **Apple's AAC encoder can leave speakers silent and still report success** (quad, 4.0, 6.0, hexagonal, 6.1, octagonal). Use FFmpeg's own encoder there, and choose after any mix-down (D-593, D-595, D-599, #748).
+- **Test each speaker, not only the result code:** encode a tone in each channel, decode it and measure it.
+- **Large uncompressed sound can be stored as ALAC (MP4, MOV) or FLAC (MKV)** with the same samples; keep it uncompressed when the speaker label would be wrong, a trim is stored in the file, or floating-point sound goes over full scale (D-603, D-611 to D-613).
+- **MKV cannot say where the speakers of uncompressed sound are.** Carry the stated layout beside the file and put it back after every temporary copy (D-582 to D-592).
+- **Never offer a choice that always fails;** test every offered choice against the real job (D-587, D-588).
+- **Trimmed sound may still be in an MP4 or MOV file,** only hidden. Tell the person before they share it (D-614, #756).
+- **Find every reason a job would be refused at the start, in one list,** using the job's own code (D-566).
+- **Test the contract between the app and its worker program** by feeding the worker's real lines to the app's reader (D-570).
+- **A log people can use:** version and settings at the top, each line once, the result at the end, the failure reason also in the status line (D-560, D-561, D-575).
+- **When clips are matched, carry the dialogue level of the longest one** (D-567).
+- **A repository that becomes public needs its protections checked:** private vulnerability reporting, secret scanning, push protection and branch rules may not switch themselves on.
+- **A local code scan can pass having read almost nothing.** Count the files. CodeQL's Swift reader is Intel-only on macOS 27.
 
 ## Ways of working that paid off
 - One file per decision, searched before asking the owner anything (D-215).
