@@ -8,7 +8,7 @@ Written 26 December 2026, updated 30 December 2026. MeedyaMuxer (our proof-of-co
 - **The loss list:** list every detail a new file cannot hold, with its value and effect, and have the person agree to exactly that list (D-102, D-113).
 - **Fingerprint check for copied tracks:** after a copy without re-encoding, compare a SHA-256 checksum of every packet with the original (D-044, D-093).
 - **Option order** (D-518) and one window that asks all of a join's questions together (D-522).
-- **Plain library names:** `poster.jpg`, `folder.jpg`, `fanart.jpg`, `backdrop.jpg`, `landscape.jpg`, `manifest.json`, `movie.nfo`, never with the video's name in front (D-553, D-559).
+- **Library file names:** see "File names and picture safety" below (D-616).
 - **Original subtitle files beside the video:** `<video name>.<language>.<ending>`, such as `Film.en.sup`; a second of one language is `Film.en.2.sup` (D-554 to D-557).
 - **HDR:** MeedyaMuxer adds Dolby Vision 8.1 from HDR10+ or HDR10 without touching the picture, and Dolby Vision 8.4 from HLG (D-361 to D-363, D-549, D-552).
 
@@ -37,6 +37,14 @@ From internal test builds; not tried on real players yet.
 - **When clips are matched, carry the dialogue level of the longest one** (D-567).
 - **A repository that becomes public needs its protections checked:** private vulnerability reporting, secret scanning, push protection and branch rules may not switch themselves on.
 - **A local code scan can pass having read almost nothing.** Count the files. CodeQL's Swift reader is Intel-only on macOS 27.
+
+## File names and picture safety (30 December 2026)
+
+Newer than our latest internal build; not tried on real players.
+
+- **Sidecar names follow each player's documents (D-616).** Films `<name>-poster.jpg`, episodes `<name>-thumb.jpg` (Kodi, Jellyfin, Emby), and the same picture as `<name>.jpg` (Plex, Infuse); `<name>-fanart`, `<name>-clearlogo`, `<name>.nfo`. This replaces the plain names we passed on before. Emby documents backgrounds only under plain names. Researched, not yet tried in the players.
+- **Without a fresh lookup, never replace, rename or bin an existing picture; only add missing ones** (D-621).
+- **Sing-along files are saved as `<name>.<language>[.N].singalong.` then `ass`, `vtt`, `ttml` or `json`, with notes as `…singalong-notes.md`,** because Kodi and Infuse read a `.txt` as a subtitle (D-617).
 
 ## Ways of working that paid off
 - One file per decision, searched before asking the owner anything (D-215).
